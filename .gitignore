@@ -1,0 +1,18 @@
+# The email key is written here by the build. Never commit it.
+pcanalyzer/_build_config.py
+
+# Reports from local test runs (they describe your own PC)
+out/
+PC_Report_*.html
+PC_Summary_*.txt
+PC_Data_*.json
+
+# Python / build
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.spec
+.venv/
+venv/

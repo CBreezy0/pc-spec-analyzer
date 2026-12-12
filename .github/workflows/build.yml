@@ -1,0 +1,100 @@
+name: Build PC-Spec-Analyzer.exe
+
+# Every push to main rebuilds the .exe and refreshes the "latest" release.
+# So does a manual run from the Actions tab (use that after adding or changing the email key).
+# Publishing a GitHub Release (for example v1.1.0) attaches the .exe to that release.
+# Pull requests only run the tests and a test build; nothing is published.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Keep this at 3.13: the CPU benchmark baseline in data/hardware_db.json was measured on 3.13.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest tests -q
+
+      # The Web3Forms key comes from the repository secret and is written to a git-ignored
+      # file, so it is never committed. On forks and pull requests the secret is empty and
+      # the build simply has email turned off.
+      - name: Bake in the email key
+        env:
+          EMAIL_ACCESS_KEY: ${{ secrets.EMAIL_ACCESS_KEY }}
+        run: python tools/write_build_config.py
+
+      - name: Build the .exe
+        run: >
+          pyinstaller --noconfirm --clean --onefile --console
+          --name PC-Spec-Analyzer
+          --add-data "data/hardware_db.json;data"
+          main.py
+
+      - name: Smoke test the .exe
+        shell: pwsh
+        run: |
+          .\dist\PC-Spec-Analyzer.exe --version
+          .\dist\PC-Spec-Analyzer.exe --yes --no-open --no-email --no-speedtest --quick --out smoke
+          if (-not (Test-Path smoke\PC_Report_*.html)) { throw "The .exe did not write a report" }
+          if (-not (Test-Path smoke\PC_Summary_*.txt)) { throw "The .exe did not write a summary" }
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PC-Spec-Analyzer
+          path: dist/PC-Spec-Analyzer.exe
+          if-no-files-found: error
+
+      # Keep the "latest" tag on the commit this .exe was built from.
+      - name: Move the "latest" tag
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        run: |
+          git tag -f latest
+          git push -f origin latest
+
+      - name: Refresh the "latest" release
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest build
+          make_latest: true
+          files: dist/PC-Spec-Analyzer.exe
+          body: |
+            Newest build of PC Spec Analyzer, rebuilt automatically on every push to main.
+
+            Download **PC-Spec-Analyzer.exe** below and double-click it. Windows may show a
+            "Windows protected your PC" box because the file is not code-signed: click
+            **More info**, then **Run anyway**.
+
+      - name: Attach the .exe to the published release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PC-Spec-Analyzer.exe
