@@ -77,30 +77,37 @@ def classify(name: str, hint: str, known: list[dict]) -> dict:
     return {"label": None, "impact": "Unknown", "note": "", "keep": False, "known": False}
 
 
-def detect_startup(db: dict | None = None) -> list[dict]:
+def detect_startup(db: dict | None = None, with_refs: bool = False):
+    """Startup programs, names only. With ``with_refs`` it returns (list, {name: [where each entry lives]}).
+
+    The locations are only used in memory by the one-click fix that switches an entry off.
+    They never go into a report.
+    """
     if not IS_WINDOWS:
-        return []
+        return ([], {}) if with_refs else []
     known = ((db or load_db()).get("startup_known") or {}).get("apps") or []
     found: list[dict] = []
 
-    def add(name: str, hint: str, enabled: bool | None, source: str) -> None:
+    def add(name: str, hint: str, enabled: bool | None, source: str, ref: dict | None = None) -> None:
         name = _tidy(name)
         if not name:
             return
         info = classify(name, hint, known)
-        found.append({"name": info["label"] or name, "entry": name, "enabled": True if enabled is None else enabled,
+        on = True if enabled is None else enabled
+        found.append({"name": info["label"] or name, "entry": name, "enabled": on,
                       "impact": info["impact"], "note": info["note"], "keep": info["keep"],
-                      "known": info["known"], "source": source})
+                      "known": info["known"], "source": source, "refs": [dict(ref, enabled=on)] if ref else []})
 
     # Registry Run keys --------------------------------------------------------
     for root, wow32, kind in (("HKCU", False, "Run"), ("HKLM", False, "Run"), ("HKLM", True, "Run32")):
         for value_name, command in reg_values(root, _RUN, wow64_32=wow32).items():
             if not value_name:
                 continue
-            state = _approved_state(root, kind, value_name)
+            state, where = _approved_state(root, kind, value_name), kind
             if state is None and kind == "Run32":
                 state = _approved_state(root, "Run", value_name)
-            add(value_name, _exe_stem(command), state, "registry")
+                where = "Run" if state is not None else kind
+            add(value_name, _exe_stem(command), state, "registry", {"root": root, "kind": where, "value": value_name})
 
     # Startup folders ----------------------------------------------------------
     folders = []
@@ -117,7 +124,8 @@ def detect_startup(db: dict | None = None) -> list[dict]:
             if fname.lower() == "desktop.ini":
                 continue
             stem = os.path.splitext(fname)[0]
-            add(stem, stem, _approved_state(root, "StartupFolder", fname), "startup folder")
+            add(stem, stem, _approved_state(root, "StartupFolder", fname), "startup folder",
+                {"root": root, "kind": "StartupFolder", "value": fname})
 
     # Microsoft Store apps -----------------------------------------------------
     for package in reg_subkeys("HKCU", _STORE_APPS):
@@ -125,7 +133,8 @@ def detect_startup(db: dict | None = None) -> list[dict]:
             state = reg_value("HKCU", f"{_STORE_APPS}\\{package}\\{task}", "State")
             if not isinstance(state, int):
                 continue
-            add(_store_name(package), package.split("_")[0], state in (2, 4), "store app")
+            add(_store_name(package), package.split("_")[0], state in (2, 4), "store app",
+                {"root": "HKCU", "store": package, "task": task} if state == 2 else None)   # 4 = forced on by policy
 
     # De-duplicate by display name (an app often registers in two places) ------
     merged: dict[str, dict] = {}
@@ -133,10 +142,13 @@ def detect_startup(db: dict | None = None) -> list[dict]:
         key = item["name"].lower()
         if key in merged:
             merged[key]["enabled"] = merged[key]["enabled"] or item["enabled"]
+            merged[key]["refs"] += item["refs"]
         else:
             merged[key] = item
     order = {"High": 0, "Medium": 1, "Unknown": 2, "Low": 3}
     out = sorted(merged.values(), key=lambda s: (not s["enabled"], order.get(s["impact"], 2), s["name"].lower()))
+    refs = {}
     for item in out:
         item.pop("entry", None)
-    return out
+        refs[item["name"]] = item.pop("refs", [])
+    return (out, refs) if with_refs else out

@@ -118,7 +118,8 @@ def _js(value) -> str:
     return json.dumps(value).replace("</", "<\\/")
 
 
-def write_browser_sender(subject: str, text: str, nickname: str, report_path: str, key: str | None = None) -> str | None:
+def write_browser_sender(subject: str, text: str, nickname: str, report_path: str, key: str | None = None,
+                         next_url: str | None = None) -> str | None:
     """Fallback for when Web3Forms only accepts browser requests.
 
     Writes a small temporary page that submits the summary from the user's own browser
@@ -129,7 +130,7 @@ def write_browser_sender(subject: str, text: str, nickname: str, report_path: st
     if not key:
         return None
     try:
-        report_uri = Path(report_path).resolve().as_uri()
+        report_uri = next_url or Path(report_path).resolve().as_uri()
         page = (_SENDER_PAGE.replace("__DATA__", _js(_payload(key, subject, text, nickname)))
                 .replace("__NEXT__", _js(report_uri)).replace("__REPORT__", report_uri)
                 .replace("__ENDPOINT__", _js(ENDPOINT)))

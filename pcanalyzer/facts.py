@@ -310,3 +310,49 @@ def startup_groups(ctx: dict) -> dict:
             "high": [s for s in on if s.get("impact") == "High"],
             "medium": [s for s in on if s.get("impact") == "Medium"],
             "other": [s for s in on if s.get("impact") not in ("High", "Medium")]}
+
+
+def game_facts(ctx: dict) -> dict | None:
+    """The optional in-game check, shaped for both reports. None when it was not run."""
+    g = (ctx.get("bench") or {}).get("game") or {}
+    if not g.get("ok"):
+        return None
+    game = g.get("game") or {}
+    bgd = g.get("background") or {}
+    gpu, core = g.get("gpu_total_pct"), g.get("cpu_busiest_core_pct")
+    vram_total = max([x.get("vram_gb") or 0 for x in (ctx.get("system") or {}).get("gpus") or []
+                      if x.get("type") != "virtual"] or [0])
+
+    gpu_bits = []
+    if g.get("gpu_peak_pct") is not None:
+        gpu_bits.append(f"Peak {g['gpu_peak_pct']:.0f}%")
+    if g.get("vram_used_gb"):
+        gpu_bits.append(f"{g['vram_used_gb']:.1f}" + (f" of {vram_total:.0f}" if vram_total else "") + " GB of VRAM in use")
+    if g.get("gpu_temp_max_c"):
+        gpu_bits.append(f"hottest {g['gpu_temp_max_c']:.0f}°C")
+    tiles = [
+        {"title": "Graphics card", "value": f"{gpu:.0f}" if gpu is not None else "n/a", "unit": "% busy" if gpu is not None else "",
+         "detail": ", ".join(gpu_bits) or "Windows did not report GPU usage."},
+        {"title": "Processor", "value": f"{g.get('cpu_total_pct') or 0:.0f}", "unit": "% busy",
+         "detail": (f"Busiest core {core:.0f}%. " if core is not None else "") + "One maxed core can hold a game back even when the total looks low."},
+    ]
+    if game:
+        tiles.append({"title": "The game itself", "value": f"{game['cpu_pct']:.0f} / {game['gpu_pct']:.0f}", "unit": "% CPU / % GPU",
+                      "detail": f"{game['name']}: {game.get('mem_mb') or 0:,.0f} MB RAM, {game.get('vram_mb') or 0:,.0f} MB VRAM."})
+    tiles.append({"title": "Everything else", "value": f"{bgd.get('cpu_pct') or 0:.0f} / {bgd.get('gpu_pct') or 0:.0f}", "unit": "% CPU / % GPU",
+                  "detail": f"{bgd.get('active') or 0} background programs were busy while "
+                            + ("the game ran." if game else "the check ran.")})
+    seconds = g.get("seconds") or 0
+    if game:
+        headline = game["name"]
+        intro = f"Measured for {seconds:.0f} seconds while {game['name']} was running."
+    else:
+        headline = "No game detected"
+        intro = (f"Nothing used much of the graphics card during the {seconds:.0f} second check, so no game was found. "
+                 "The numbers show what was running anyway.")
+    return {"detected": bool(game), "name": game.get("name"), "seconds": seconds, "headline": headline, "intro": intro,
+            "read": g.get("limit_text") or "", "limit": g.get("limit"), "tiles": tiles, "game": game, "background": bgd,
+            "totals": {"cpu": g.get("cpu_total_pct"), "core": core, "gpu": gpu, "gpu_peak": g.get("gpu_peak_pct"),
+                       "vram_gb": g.get("vram_used_gb"), "temp": g.get("gpu_temp_max_c")},
+            "top_cpu": g.get("top_cpu") or [], "top_gpu": g.get("top_gpu") or [],
+            "top_ram": g.get("top_ram") or [], "top_vram": g.get("top_vram") or []}

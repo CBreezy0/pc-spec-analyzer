@@ -5,7 +5,7 @@ from __future__ import annotations
 from html import escape as e
 
 from . import APP_NAME, __version__
-from .facts import bench_cards, fps_tables, spec_cards, startup_groups, storage_rows
+from .facts import bench_cards, fps_tables, game_facts, spec_cards, startup_groups, storage_rows
 
 _ICON = {"pass": "✓", "warn": "!", "fail": "✕", "info": "i"}
 _BADGE_TEXT = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "info": "INFO"}
@@ -88,6 +88,18 @@ padding:12px;font:12.5px/1.45 ui-monospace,Consolas,monospace;resize:vertical;ma
 button{background:var(--s1);color:#fff;border:0;border-radius:8px;padding:8px 16px;font:inherit;font-weight:600;cursor:pointer;margin-top:8px}
 button:hover{filter:brightness(1.08)}
 footer{margin-top:36px;color:var(--ink-2);font-size:12.5px;display:grid;gap:6px}
+.act{margin-top:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2)}
+.actrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button.ghost{background:transparent;border:1px solid var(--axis);color:var(--ink)}
+button:disabled{opacity:.55;cursor:default;filter:none}
+.actmsg{display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:13px}.actmsg:empty{display:none}
+.picks{display:grid;gap:7px;margin-top:10px}
+.pick{display:grid;grid-template-columns:20px minmax(120px,230px) 76px 1fr;gap:8px;align-items:center;font-size:13.5px;cursor:pointer}
+.pick .chip{justify-self:start}.pick.off{opacity:.6;cursor:default}.pick.done .pname{text-decoration:line-through;color:var(--ink-2)}
+.pick input{width:16px;height:16px;margin:0;accent-color:var(--s1)}
+.live{border-left:4px solid var(--good);margin-bottom:12px;display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.live button{margin-top:0}
+@media(max-width:640px){.pick{grid-template-columns:20px 1fr auto}.pick .sub{grid-column:2/-1}}
 @media(max-width:640px){.duel .row{grid-template-columns:110px 1fr 80px}.g2{grid-template-columns:1fr}.big{font-size:26px}}
 @media print{body{background:#fff;color:#111}.card{border-color:#ccc;background:#fff}.sub,.detail,ul.lines,th,.note{color:#444}}
 """
@@ -202,16 +214,53 @@ def _tab_rules(n: int) -> str:
     return "".join(rules)
 
 
-def _fixes(ctx: dict) -> str:
+def _action(a: dict) -> str:
+    """One fix button with its plain-English "what this changes" line. Live report only."""
+    if a["kind"] == "open":
+        return (f'<div class="act" data-id="{e(a["id"])}" data-kind="open"><div class="actrow">'
+                f'<button type="button" class="ghost" data-act="apply">{e(a["button"])}</button></div>'
+                f'<span class="actmsg" role="status"></span></div>')
+    picks = ""
+    if a.get("items"):
+        rows = "".join(
+            f'<label class="pick{" off" if i["locked"] else ""}"><input type="checkbox" value="{e(i["key"])}"'
+            f'{" checked" if i["checked"] else ""}{" disabled" if i["locked"] else ""}>'
+            f'<span class="pname">{e(i["name"])}</span><span class="chip{" hi" if i["impact"] == "High" else ""}">{e(i["impact"])}</span>'
+            f'<span class="sub">{e("Needs administrator rights. Use the Windows button below instead." if i["locked"] else i["note"])}</span></label>'
+            for i in a["items"])
+        picks = f'<div class="picks">{rows}</div>'
+    confirm = ' data-confirm="1"' if a.get("confirm") else ""
+    return (f'<div class="act" data-id="{e(a["id"])}" data-kind="apply"{confirm}>'
+            f'<p class="sub">What this changes: {e(a["changes"])}</p>{picks}<div class="actrow">'
+            f'<button type="button" data-act="apply">{e(a["button"])}</button>'
+            f'<button type="button" class="ghost" data-act="keep" hidden>Keep it</button>'
+            f'<button type="button" class="ghost" data-act="undo" hidden>Undo</button></div>'
+            f'<span class="actmsg" role="status"></span></div>')
+
+
+def _fixes(ctx: dict, live: dict | None = None, fixable: bool = False) -> str:
     fixes = ctx["analysis"].get("quick_fixes") or []
     if not fixes:
         return f'<div class="card">{_flag("pass", "Nothing obvious to fix. This PC is set up well.")}</div>'
+    actions = (live or {}).get("actions") or []
     items = "".join(
         f'<div class="fix"><div class="n">{i}</div><div><strong>{e(f["title"])}</strong>'
         f'<div class="chips"><span class="chip{" hi" if f["impact"] == "High" else ""}">{e(f["impact"])} impact</span>'
-        f'<span class="chip">{e(f["cost"])}</span></div><div class="detail" style="margin-top:2px">{e(f["detail"])}</div></div></div>'
+        f'<span class="chip">{e(f["cost"])}</span></div><div class="detail" style="margin-top:2px">{e(f["detail"])}</div>'
+        + "".join(_action(a) for a in actions if a.get("fix_id") == f.get("id")) + '</div></div>'
         for i, f in enumerate(fixes, 1))
-    return f'<div class="card">{items}</div>'
+    head = ""
+    if actions:
+        several = sum(1 for a in actions if a["kind"] == "apply" and not a.get("confirm")) >= 2
+        demo = " Demo mode: the buttons work but change nothing." if live.get("demo") else ""
+        head = ('<div class="card live"><div><strong>One-click fixes are on.</strong> <span class="sub">Nothing changes until you press '
+                'a button. Each one says what it changes and has an Undo. Keep the PC Spec Analyzer window open while you '
+                f'use them.{e(demo)}</span></div>'
+                + ('<button type="button" id="applyall">Apply all one-click fixes</button>' if several else "") + '</div>')
+    elif fixable:
+        head = ('<p class="sub" style="margin-bottom:10px">Some of these can be done for you. Run PC Spec Analyzer again and '
+                'use the fix buttons in the report it opens.</p>')
+    return f'{head}<div class="card">{items}</div>'
 
 
 def _upgrades(ctx: dict) -> str:
@@ -249,6 +298,31 @@ def _background(ctx: dict) -> str:
              + _rank("Most GPU", procs.get("top_gpu") or [], "gpu_pct", "%", 1)
              + _rank("Most VRAM", procs.get("top_vram") or [], "vram_mb", "MB"))
     return intro + f'<div class="grid g2">{cards}</div>'
+
+
+def _game(ctx: dict) -> str:
+    """The optional in-game check: the game against everything else. Empty string when it was not run."""
+    gf = game_facts(ctx)
+    if not gf:
+        return ""
+    read = f'<p class="why" style="margin-top:8px">{e(gf["read"])}</p>' if gf["read"] else ""
+    head = (f'<div class="card verdict"><div class="eyebrow">Measured in a real game</div>'
+            f'<div class="headline">{e(gf["headline"])}</div><p class="sub">{e(gf["intro"])}</p>{read}</div>')
+    tiles = ""
+    for t in gf["tiles"]:
+        wide = ' class="wide"' if "/" in str(t["value"]) else ""
+        unit = f'<small{wide}>{e(t["unit"])}</small>' if t.get("unit") else ""
+        tiles += (f'<div class="card"><span class="eyebrow">{e(t["title"])}</span>'
+                  f'<div class="big">{e(str(t["value"]))}{unit}</div><div class="detail">{e(t["detail"])}</div></div>')
+    who = "while the game ran" if gf["detected"] else "during the check"
+    ranks = (_rank(f"Background CPU {who}", gf["top_cpu"], "cpu_pct", "%", 1)
+             + _rank(f"Background GPU {who}", gf["top_gpu"], "gpu_pct", "%", 1)
+             + _rank("Background RAM", gf["top_ram"], "mem_mb", "MB")
+             + _rank("Background VRAM", gf["top_vram"], "vram_mb", "MB"))
+    note = ('<p class="sub" style="margin:12px 0">Everything below is the load from other programs, with the game left out. '
+            'This is what the game was competing with. Names only, no file paths.</p>')
+    return (f'<h2>During a game</h2>{head}<div class="grid g4" style="margin-top:12px">{tiles}</div>'
+            f'{note}<div class="grid g2">{ranks}</div>')
 
 
 def _startup(ctx: dict) -> str:
@@ -289,7 +363,45 @@ def _storage(ctx: dict) -> str:
             f'<th>Used</th><th>Status</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div></div>')
 
 
-def build_html(ctx: dict, text_summary: str) -> str:
+_LIVE_JS = r"""
+(function(){
+var base=location.pathname.replace(/[^\/]*$/,"")+"api/",timers={},marks={pass:"\u2713",fail:"\u2715",warn:"!",info:"i"};
+function post(p,b){return fetch(base+p,{method:"POST",headers:{"Content-Type":"application/json","X-PCSA":"1"},body:JSON.stringify(b)}).then(function(r){return r.json()})}
+function btn(box,act){return box.querySelector('button[data-act="'+act+'"]')}
+function say(box,text,level){var m=box.querySelector(".actmsg");m.textContent="";if(!text)return;level=level||"info";
+ var i=document.createElement("span");i.className="ico "+level;i.textContent=marks[level];m.appendChild(i);
+ var t=document.createElement("span");t.textContent=text;m.appendChild(t)}
+function closed(box){say(box,"The PC Spec Analyzer window was closed. Run it again to use the buttons.","fail")}
+function reset(box){var a=btn(box,"apply"),u=btn(box,"undo"),k=btn(box,"keep");a.disabled=false;a.textContent=a.dataset.label;
+ if(u)u.hidden=true;if(k)k.hidden=true;
+ box.querySelectorAll("label.done").forEach(function(l){l.classList.remove("done");var c=l.querySelector("input");c.disabled=false;c.checked=true})}
+function done(box,res){var a=btn(box,"apply"),u=btn(box,"undo"),k=btn(box,"keep"),id=box.dataset.id;
+ if(box.dataset.kind==="open"){a.disabled=false;say(box,res.message,"pass");return}
+ (res.done||[]).forEach(function(key){var c=box.querySelector('input[value="'+key+'"]');if(c){c.checked=false;c.disabled=true;c.parentNode.classList.add("done")}});
+ u.hidden=false;var more=box.querySelector("input[type=checkbox]:not(:disabled)");a.disabled=!more;if(!more)a.textContent="Done";
+ if(res.confirm_seconds){k.hidden=false;var left=res.confirm_seconds,line=function(){return res.message+" Keep it? It goes back by itself in "+left+" s."};
+  say(box,line(),"warn");timers[id]=setInterval(function(){left--;if(left<=0){clearInterval(timers[id]);reset(box);say(box,"Put back, because it was not confirmed.","info")}else say(box,line(),"warn")},1000)}
+ else say(box,res.message,"pass")}
+document.querySelectorAll(".act").forEach(function(box){var a=btn(box,"apply"),id=box.dataset.id;a.dataset.label=a.textContent;
+ box.addEventListener("click",function(ev){var b=ev.target.closest("button");if(!b||b.disabled)return;var act=b.dataset.act;
+  if(act==="apply"){var items=[].map.call(box.querySelectorAll("input[type=checkbox]:checked:not(:disabled)"),function(c){return c.value});
+   b.disabled=true;say(box,"Working...","info");
+   post("apply",{id:id,items:items}).then(function(res){if(res.ok)done(box,res);else{b.disabled=false;say(box,res.message,"fail")}}).catch(function(){b.disabled=false;closed(box)})}
+  else if(act==="undo"){clearInterval(timers[id]);b.disabled=true;
+   post("undo",{id:id}).then(function(res){b.disabled=false;if(res.ok){reset(box);say(box,res.message,"info")}else say(box,res.message,"fail")}).catch(function(){b.disabled=false;closed(box)})}
+  else if(act==="keep"){clearInterval(timers[id]);
+   post("keep",{id:id}).then(function(res){if(res.ok){b.hidden=true;say(box,"Kept. Undo is still here if you change your mind.","pass")}else{reset(box);say(box,res.message,"info")}}).catch(function(){closed(box)})}})});
+var all=document.getElementById("applyall");
+if(all)all.addEventListener("click",function(){all.disabled=true;all.textContent="Applied";
+ document.querySelectorAll('.act[data-kind="apply"]:not([data-confirm])').forEach(function(box){var a=btn(box,"apply");if(!a.disabled)a.click()})});
+fetch(base+"state").then(function(r){return r.json()}).then(function(st){(st.applied||[]).forEach(function(id){
+ var box=document.querySelector('.act[data-id="'+id+'"]');if(box&&!box.querySelector(".picks")){var a=btn(box,"apply");a.disabled=true;a.textContent="Done";btn(box,"undo").hidden=false;say(box,"Already applied.","pass")}})}).catch(function(){});
+})();
+"""
+
+
+def build_html(ctx: dict, text_summary: str, live: dict | None = None, fixable: bool = False) -> str:
+    """The report. ``live`` (from the fix server) adds working fix buttons. The saved file has none."""
     nick = (ctx.get("nickname") or "").strip()
     title = "PC Spec Report" + (f" - {nick}" if nick else "") + f" - {ctx['date']}"
     n_res = len(ctx["fps"][0]["resolutions"]) if ctx.get("fps") else 0
@@ -307,12 +419,13 @@ def build_html(ctx: dict, text_summary: str) -> str:
 <div class="sub">{e(ctx["date"])} {e(ctx.get("time", ""))} | {e(APP_NAME)} {e(__version__)}</div></div>
 <div class="sub">Hardware, live benchmarks, estimated FPS and upgrade advice</div></div>
 {_verdict(ctx)}
-<h2>Free fixes to try first</h2>{_fixes(ctx)}
+<h2>Free fixes to try first</h2>{_fixes(ctx, live, fixable)}
 <h2>Upgrade path</h2>{_upgrades(ctx)}
 <h2>Estimated FPS</h2>
 <p class="sub" style="margin-bottom:10px">Estimates from a hardware database, tuned by this PC's live results. No games were run. Pick a resolution:</p>
 {_fps_section(ctx)}
 <h2>Benchmarks and health</h2><div class="grid g4">{benches}</div>
+{_game(ctx)}
 <h2>What is in this PC</h2><div class="grid g3">{specs}</div>
 <h2>Storage drives</h2>{_storage(ctx)}
 <h2>Running in the background</h2>{_background(ctx)}
@@ -323,5 +436,5 @@ def build_html(ctx: dict, text_summary: str) -> str:
 <footer><div>FPS numbers are estimates. Expect real results within roughly 15-25% depending on the scene, drivers and game patches.</div>
 <div>Privacy: this report holds hardware, Windows version, benchmark scores, program names and network speed numbers only.
 No user name, IP or MAC address, Wi-Fi name, serial number or file path was collected.</div></footer>
-</div><script>{script}</script></body></html>
+</div><script>{script}{_LIVE_JS if live else ''}</script></body></html>
 """

@@ -5,7 +5,7 @@ from __future__ import annotations
 import textwrap
 
 from . import APP_NAME, __version__
-from .facts import bench_cards, fps_tables, spec_cards, startup_groups, storage_rows
+from .facts import bench_cards, fps_tables, spec_cards, startup_groups, storage_rows, game_facts
 
 WIDTH = 96
 _BADGE = {"pass": "[PASS]", "warn": "[WARN]", "fail": "[FAIL]", "info": "[INFO]"}
@@ -100,6 +100,36 @@ def build_text(ctx: dict) -> str:
         out += _wrap(u["detail"], "     ")
         if u.get("gain"):
             out += _wrap("Expected: " + u["gain"], "     ")
+
+    # In-game check (optional) ------------------------------------------------
+    gf = game_facts(ctx)
+    if gf:
+        out += _section(f"DURING A GAME (measured for {gf['seconds']:.0f} s)")
+        t, bgd = gf["totals"], gf["background"]
+        if gf["detected"]:
+            g = gf["game"]
+            out += _wrap(f"Game: {g['name']} (CPU {g['cpu_pct']:.0f}%, GPU {g['gpu_pct']:.0f}%, RAM {g.get('mem_mb') or 0:,.0f} MB, "
+                         f"VRAM {g.get('vram_mb') or 0:,.0f} MB)")
+        else:
+            out += _wrap(gf["intro"])
+        whole = [f"CPU {t['cpu'] or 0:.0f}% busy" + (f" (busiest core {t['core']:.0f}%)" if t.get("core") is not None else "")]
+        if t.get("gpu") is not None:
+            whole.append(f"GPU {t['gpu']:.0f}% busy" + (f" (peak {t['gpu_peak']:.0f}%)" if t.get("gpu_peak") is not None else ""))
+        if t.get("vram_gb"):
+            whole.append(f"{t['vram_gb']:.1f} GB VRAM in use")
+        if t.get("temp"):
+            whole.append(f"GPU hottest {t['temp']:.0f}°C")
+        out += _wrap("Whole PC: " + ", ".join(whole))
+        if gf["read"]:
+            out += _wrap("Read: " + gf["read"])
+        out += _wrap(f"Everything else: CPU {bgd.get('cpu_pct') or 0:.0f}%, GPU {bgd.get('gpu_pct') or 0:.0f}% "
+                     f"across {bgd.get('active') or 0} busy background programs")
+        for label, key, field, unit, digits in (("Background CPU", "top_cpu", "cpu_pct", "%", 1), ("Background GPU", "top_gpu", "gpu_pct", "%", 1),
+                                                ("Background RAM", "top_ram", "mem_mb", " MB", 0), ("Background VRAM", "top_vram", "vram_mb", " MB", 0)):
+            rows = gf.get(key) or []
+            if rows:
+                line = f"{label}: " + ", ".join(f"{p['name']} {p[field]:.{digits}f}{unit}" for p in rows)
+                out += textwrap.wrap(line, width=WIDTH, initial_indent="  ", subsequent_indent="      ")
 
     # Background ------------------------------------------------------------
     procs = bench.get("processes") or {}

@@ -141,7 +141,7 @@ def detect_displays() -> list[dict]:
         max_hz = max(_NTSC_HZ.get(m["max_hz"], m["max_hz"]), hz)
         out.append({"name": name, "width": m["width"], "height": m["height"], "hz": hz or None,
                     "max_hz": max_hz or None, "primary": m["primary"],
-                    "adapter": clean_str(m.get("adapter"))})
+                    "adapter": clean_str(m.get("adapter")), "device": m.get("device")})
     out.sort(key=lambda d: not d["primary"])
     return out
 
@@ -603,6 +603,10 @@ def detect_os() -> dict:
 
     game_mode = reg_value("HKCU", r"Software\Microsoft\GameBar", "AutoGameModeEnabled")
     hags = reg_value("HKLM", r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode")
+    dvr = r"Software\Microsoft\Windows\CurrentVersion\GameDVR"
+    recording = reg_value("HKCU", dvr, "HistoricalCaptureEnabled")
+    if recording is not None:
+        recording = bool(recording) and reg_value("HKCU", dvr, "AppCaptureEnabled") != 0
     uptime_days = None
     try:
         import psutil, time
@@ -618,6 +622,7 @@ def detect_os() -> dict:
         "power_mode": native.power_overlay(),
         "game_mode": None if game_mode is None else bool(game_mode),
         "gpu_scheduling": None if hags is None else (to_int(hags) == 2),
+        "background_recording": recording,
         "uptime_days": uptime_days,
     }
 

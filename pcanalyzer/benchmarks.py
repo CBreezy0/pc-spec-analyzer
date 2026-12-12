@@ -65,6 +65,33 @@ def _proc_label(name: str) -> str:
     return _FRIENDLY.get(base.lower(), base)
 
 
+def gpu_engine_usage(rows) -> tuple[dict[int, float], float]:
+    """Per-process and overall GPU use from the "GPU Engine" counters, read the way Task Manager does.
+
+    ``rows`` is [(instance name, percent)]. A process's engines are summed per graphics adapter and
+    engine type (3D, video decode, ...), and its busiest type is its usage. Overall usage is the
+    busiest engine type on the busiest adapter, so a laptop's two GPUs are never added together.
+    """
+    per_pid: dict[int, dict[tuple, float]] = {}
+    overall: dict[tuple, float] = {}
+    for inst, val in rows:
+        if val <= 0:
+            continue
+        m = re.match(r"pid_(\d+)_luid_(0x[0-9a-f]+_0x[0-9a-f]+)_.*engtype_(\w+)", inst, re.I)
+        if m:
+            pid, key = int(m.group(1)), (m.group(2).lower(), m.group(3))
+        else:
+            m = re.match(r"pid_(\d+)_.*engtype_(\w+)", inst)
+            if not m:
+                continue
+            pid, key = int(m.group(1)), ("", m.group(2))
+        engines = per_pid.setdefault(pid, {})
+        engines[key] = engines.get(key, 0.0) + val
+        overall[key] = overall.get(key, 0.0) + val
+    return ({pid: max(engines.values()) for pid, engines in per_pid.items()},
+            min(100.0, max(overall.values(), default=0.0)))
+
+
 def background_snapshot(interval: float = 2.5, tick=None, top: int = 5) -> dict:
     """Sample every process for ``interval`` seconds. Names only: no paths, no command lines."""
     import psutil
@@ -125,24 +152,15 @@ def background_snapshot(interval: float = 2.5, tick=None, top: int = 5) -> dict:
         except Exception:
             continue
 
-    # GPU: sum each process's engines by type, then take its busiest engine type (as Task Manager does)
-    per_pid: dict[int, dict[str, float]] = {}
-    overall: dict[str, float] = {}
-    for inst, val in q.array(h_engine):
-        m = re.match(r"pid_(\d+)_.*engtype_(\w+)", inst)
-        if not m or val <= 0:
-            continue
-        pid, eng = int(m.group(1)), m.group(2)
-        per_pid.setdefault(pid, {})[eng] = per_pid.setdefault(pid, {}).get(eng, 0.0) + val
-        overall[eng] = overall.get(eng, 0.0) + val
+    per_pid, gpu_total = gpu_engine_usage(q.array(h_engine))
     gpu_by: dict[str, float] = {}
-    for pid, engines in per_pid.items():
+    for pid, val in per_pid.items():
         if pid in mine:
             continue
         label = pid_name.get(pid)
         if not label:
             continue
-        gpu_by[label] = gpu_by.get(label, 0.0) + max(engines.values())
+        gpu_by[label] = gpu_by.get(label, 0.0) + val
     vram_by: dict[str, float] = {}
     for inst, val in q.array(h_procmem):
         m = re.match(r"pid_(\d+)_", inst)
@@ -166,7 +184,7 @@ def background_snapshot(interval: float = 2.5, tick=None, top: int = 5) -> dict:
                         for r in top_n(gpu_by, "gpu_pct", 1.0, 0.3)],
             "top_vram": top_n(vram_by, "vram_mb", 1 / MB, 20, 0),
             "cpu_total_pct": round(total_cpu, 1),
-            "gpu_total_pct": round(min(100.0, max(overall.values(), default=0.0)), 1) if h_engine else None,
+            "gpu_total_pct": round(gpu_total, 1) if h_engine else None,
             "vram_used_gb": round(max(adapters, default=0) / GB, 2) if adapters else None,
             "gpu_counters": bool(h_engine),
         },

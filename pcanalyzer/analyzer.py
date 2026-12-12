@@ -249,9 +249,28 @@ def find_quick_fixes(system: dict, bench: dict, prof: Profile, fps: list[dict]) 
 
     # Power ----------------------------------------------------------------
     plan = ((system.get("os") or {}).get("power_plan") or "")
+    os_info = system.get("os") or {}
+    mode = os_info.get("power_mode")
     if "saver" in plan.lower():
         add("power_plan", "Switch off the Power saver plan",
             "Power saver caps CPU speed. Use Balanced or High performance: Settings > System > Power.", "High")
+    elif plan == "Balanced" and not is_laptop and mode != "Best performance":
+        add("power_plan", "Use the High performance power plan",
+            "On Balanced, Windows lets the CPU drop its speed between bursts of work, which can show up as small "
+            "stutters. High performance keeps it ready. It uses a little more power when the PC is idle. "
+            "Control Panel > Power Options.", "Low")
+    elif is_laptop and not sysinfo.get("on_battery") and mode in ("Best power efficiency", "Balanced"):
+        add("power_mode", "Set the Windows power mode to Best performance",
+            f"The power mode is on {mode}, which holds the CPU and graphics chip back even when plugged in. "
+            "Settings > System > Power > Power mode.", "Medium" if mode == "Best power efficiency" else "Low")
+    if os_info.get("game_mode") is False:
+        add("game_mode", "Turn on Windows Game Mode",
+            "Game Mode stops Windows Update and other background work from interrupting a game. "
+            "Settings > Gaming > Game Mode.", "Low")
+    if os_info.get("background_recording"):
+        add("bg_recording", "Turn off background recording",
+            "Windows is recording your gameplay in the background all the time so you can save the last 30 seconds. "
+            "That costs FPS, mostly on mid-range PCs. Settings > Gaming > Captures > Record what happened.", "Medium")
     if sysinfo.get("on_battery"):
         add("battery", "Plug in the charger when gaming",
             "On battery, laptops cut CPU and GPU power heavily. All numbers in this report were measured unplugged.", "High")
@@ -278,12 +297,38 @@ def find_quick_fixes(system: dict, bench: dict, prof: Profile, fps: list[dict]) 
         add("bg_ram", f"RAM is {used:.0f}% full before any game is open",
             f"Biggest users right now: {names}. Close what you do not need before gaming.",
             "High" if used >= 88 else "Medium")
-    hogs = [p for p in (procs.get("top_cpu") or []) if (p.get("cpu_pct") or 0) >= 8]
+    game = bench.get("game") or {}
+    in_game = bool(game.get("ok") and game.get("detected") and game.get("game"))
+    if in_game:                      # measured while a real game ran: better evidence than the idle snapshot
+        gname = game["game"]["name"]
+        bgd = game.get("background") or {}
+        if (bgd.get("cpu_pct") or 0) >= 8:
+            names = "; ".join(f"{p['name']} {p['cpu_pct']:.0f}%" for p in (game.get("top_cpu") or [])[:3] if p["cpu_pct"] >= 1)
+            add("game_bg_cpu", f"Background programs used {bgd['cpu_pct']:.0f}% of the CPU during {gname}",
+                f"Measured while you played: {names}. Close them before a session and the game gets that CPU time back.",
+                "High" if bgd["cpu_pct"] >= 20 else "Medium")
+        if (bgd.get("gpu_pct") or 0) >= 6:
+            names = "; ".join(f"{p['name']} {p['gpu_pct']:.0f}%" for p in (game.get("top_gpu") or [])[:3] if p["gpu_pct"] >= 1)
+            add("game_bg_gpu", f"Background programs used {bgd['gpu_pct']:.0f}% of the graphics card during {gname}",
+                f"Measured while you played: {names}. Animated wallpapers, browser video, overlays and recording "
+                "tools are the usual causes. Close or pause them while gaming.", "Medium")
+        hot_gpu = game.get("gpu_temp_max_c")
+        if hot_gpu and hot_gpu >= 85:
+            add("game_gpu_hot", f"Graphics card reached {hot_gpu:.0f}°C in {gname}",
+                "That is hot enough to throttle or get loud. Clean the dust out of the case and the card, check that "
+                "the case fans spin, and set a steeper fan curve in the graphics driver.",
+                "High" if hot_gpu >= 92 else "Medium")
+        vram_total = max([g.get("vram_gb") or 0 for g in system.get("gpus") or [] if g.get("type") != "virtual"] or [0])
+        vram_used = game.get("vram_used_gb")
+        if vram_used and vram_total and vram_used >= vram_total * 0.95:
+            add("game_vram_full", f"Video memory was full during {gname} ({vram_used:.1f} of {vram_total:.0f} GB)",
+                "When VRAM runs out the game stutters and textures load late. Lower texture quality one step.", "Medium")
+    hogs = [] if in_game else [p for p in (procs.get("top_cpu") or []) if (p.get("cpu_pct") or 0) >= 8]
     if hogs:
         add("bg_cpu", "Background programs are using CPU",
             "; ".join(f"{p['name']} {p['cpu_pct']:.0f}%" for p in hogs[:3])
             + " of total CPU while idle. That is CPU time your game does not get.", "Medium")
-    ghogs = [p for p in (procs.get("top_gpu") or []) if (p.get("gpu_pct") or 0) >= 8]
+    ghogs = [] if in_game else [p for p in (procs.get("top_gpu") or []) if (p.get("gpu_pct") or 0) >= 8]
     if ghogs:
         add("bg_gpu", "Background programs are using the GPU",
             "; ".join(f"{p['name']} {p['gpu_pct']:.0f}%" for p in ghogs[:3])

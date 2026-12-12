@@ -9,6 +9,11 @@ One small Windows program that checks a gaming PC, runs a 45 second benchmark, a
 
 It then opens a report in the browser and (if set up) emails a text summary to the person who shared it.
 
+Two extras:
+
+- **In-game check (optional).** Start a game and it measures how hard the CPU and graphics card work during a real match, and what else is eating them.
+- **One-click fixes.** For settings Windows lets you change anyway, the report gets a button that does it for you. Nothing changes unless you press it, and every button has an Undo.
+
 ---
 
 ## If someone sent you this: how to run it
@@ -27,6 +32,20 @@ Tips for an accurate result: close your games first, and plug in the charger if 
 
 Want to keep it on your PC only? Type `local` at the nickname prompt and nothing is sent.
 
+### The fix buttons
+
+If the scan finds something a setting can fix, the report shows a blue button under that fix, for example **Switch to High performance** or **Stop the ticked programs starting with Windows**.
+
+- Each button says exactly what it changes before you press it.
+- Nothing changes until you press one. Ignore them all and your PC stays exactly as it was.
+- Every change has an **Undo** button. A monitor change puts itself back after 15 seconds unless you press **Keep it**.
+- The buttons only work while the black PC Spec Analyzer window is still open. Press Enter in that window when you are done.
+- Changed your mind later? Run the program again. It lists what it changed last time and offers to put it all back.
+
+### The in-game check (optional)
+
+Type `y` when the program asks about it. After the normal tests you get two minutes to start your game and get into a match. It beeps once when it starts measuring, measures for 60 seconds, and beeps twice when it is done. Then switch back to the window. The report gets a "During a game" section showing how hard the graphics card and CPU worked and which background programs were taking power from the game.
+
 ## What it reads, and what it never touches
 
 | It reads | It never reads |
@@ -36,8 +55,25 @@ Want to keep it on your PC only? Type `local` at the nickname prompt and nothing
 | Benchmark scores from the tests it runs | Wi-Fi network name or password |
 | Names of startup programs and the top background programs | Serial numbers |
 | Wi-Fi or Ethernet link speed, ping, internet speed | Files, folders or file paths |
+| During the in-game check: the name of the game and of the programs using CPU and GPU | Window titles, chats, screenshots or anything on screen |
 
 No games are launched. The drive test writes one 256 MB temporary file and deletes it right away.
+
+### What it can change, and what it never changes
+
+Only when you press a fix button, and only these ordinary Windows settings:
+
+| A button can change | It never changes |
+|---|---|
+| Power plan or power mode | Antivirus, firewall, Windows Update or any security feature |
+| Game Mode (on) | Drivers, BIOS settings or overclocks |
+| Background game recording (off) | Files. Nothing is deleted, moved or uninstalled. |
+| Monitor refresh rate | Running programs. Nothing is closed for you. |
+| Which programs start with Windows (same switch as Task Manager) | Anything it did not list on the button first |
+
+For everything else (a full drive, XMP in the BIOS, a cable in the wrong port) the report explains what to do, and where it helps it has a button that opens the right Windows settings page.
+
+It keeps one small file, `%LOCALAPPDATA%\PC-Spec-Analyzer\applied_fixes.json`, listing the settings it changed and their old values. That file is what makes Undo work on a later run. It is deleted once everything is undone.
 
 The program talks to these servers and no others:
 
@@ -49,6 +85,8 @@ The program talks to these servers and no others:
 | Your own router | One ping test. Its address is not saved anywhere. |
 
 Like any website you visit, those servers see the IP address the request comes from. The program itself never looks it up, saves it or puts it in a report.
+
+The fix buttons talk to the program itself, on this PC only (address `127.0.0.1`). That channel cannot be reached from the network, needs a random one-time code that only the report tab has, and can only run the fixes listed in that report.
 
 ---
 
@@ -90,6 +128,7 @@ Publishing a normal GitHub Release (for example `v1.1.0`) also attaches the `.ex
 - Web3Forms is built to be called from a web browser. Their docs say calls from other programs can need a paid plan. So the tool tries a direct send first, and if Web3Forms refuses it (HTTP 403) it sends the same summary through a small page in the user's browser, then jumps straight to the report. **Send yourself one real report after setup to confirm it lands in your inbox** (check spam too).
 - The key sits inside the `.exe`, so someone determined could dig it out. All that key can do is send messages to your own inbox, which is why Web3Forms treats it as public. If it ever gets abused, make a new key and update the secret.
 - The report always has a **Copy summary** button, so a friend can paste the results to you by hand if the email does not go through.
+- The summary is sent before your friend sees the fix buttons, so it shows the PC as it was found. It does not tell you which buttons they pressed afterwards.
 
 ---
 
@@ -113,6 +152,12 @@ Options:
 | `--no-speedtest` | Skips the internet speed test |
 | `--skip-bench` | Hardware and FPS estimates only, no benchmarks |
 | `--quick` | Shorter, less accurate benchmarks |
+| `--game-check` | Runs the in-game check without asking |
+| `--game-wait SEC` | Seconds you get to reach a match before measuring starts (default 120) |
+| `--game-seconds SEC` | How long to measure in the game (default 60) |
+| `--no-fix` | No fix buttons in the report |
+| `--fix-demo` | Shows the fix buttons but they change nothing (good for trying it out) |
+| `--undo` | Puts back every setting the tool changed on this PC, then exits |
 | `--out DIR` | Where to save the report files |
 | `--json` | Also saves the raw scan data |
 | `--yes` | No prompts at all |
@@ -136,6 +181,10 @@ pyinstaller --onefile --console --name PC-Spec-Analyzer --add-data "data/hardwar
 
 **FPS estimates.** No game is run. Every CPU and GPU in `data/hardware_db.json` has a relative score. For each game the tool works out two limits, how many frames the CPU can prepare and how many the GPU can draw at that resolution and quality, and blends them. It then adjusts for what the scan found: single-channel or slow RAM, low RAM, a CPU scoring under its baseline, throttling, running on battery, a hard drive as the Windows drive, and VRAM shortfalls. Hardware that is not in the database gets an estimate from its name, its VRAM and the live benchmark, so the tool never stops on an unknown part.
 
+**In-game check.** Every 2 seconds for a minute the tool reads Windows' own counters (the same ones Task Manager shows): CPU and GPU use per program, video memory, GPU temperature and which program is in front. It names the game from a list in the database, or failing that picks the program in front that is working the graphics card. If the graphics card sits at 92% or more, it is the limit. If it has room to spare while one CPU core is maxed, the CPU is the limit. Everything that is not the game is added up as "background".
+
+**One-click fixes.** Each fix records the old value first, changes one setting through the normal Windows interface for it (`powercfg`, the same registry values the Settings app writes, the display API), and keeps the old value so Undo is exact. A refresh rate is only ever set to a mode the monitor itself reports, and Windows tests it before it is applied. Startup programs listed for all users need administrator rights, so for those the report opens Windows' own Startup apps page instead.
+
 **Accuracy.** Treat FPS numbers as within roughly 15 to 25 percent. Real results move with the scene, the driver and game patches. The bottleneck verdict and the fix list are the dependable part.
 
 **Calibration.** The benchmark baseline was measured on one reference PC (Ryzen 7 5800X, Python 3.13). Other CPU families can land a few percent off, which is why the pass marks are generous. If you have a healthy PC whose CPU is in the database, `python main.py --calibrate` prints fresh values for the `calibration` block.
@@ -148,6 +197,7 @@ Everything lives in [data/hardware_db.json](data/hardware_db.json). No code chan
 - **New graphics card:** add a line under `gpus`, for example `rtx 5070 ti`. Score is relative to an RTX 3060 12GB = 100. Give it an `upgrade_tier` if it should show up in upgrade advice.
 - **New game:** copy an entry under `games` and adjust its numbers.
 - **Startup programs:** add to `startup_known` to label a program and say how heavy it is.
+- **Games for the in-game check:** add to `game_processes`. `match` is the game's program name in lowercase without `.exe` (a trailing `*` matches the start of the name).
 
 Run `python -m pytest tests -q` after editing. The tests catch broken entries.
 
@@ -161,6 +211,9 @@ pcanalyzer/
   netinfo.py                Wi-Fi or Ethernet, link speed
   startup.py                what starts with Windows
   benchmarks.py             CPU, heat, RAM, drive, ping, speed test, background usage
+  gamecheck.py              the optional in-game check
+  fixes.py                  the one-click fixes: what to offer, apply, undo
+  fixserver.py              this-PC-only server that makes the report's buttons work
   cpubench.py               the CPU workload itself
   native.py, winquery.py    Windows APIs (DXGI, performance counters, WMI, registry)
   hwdb.py                   matches hardware names to the database
@@ -177,7 +230,9 @@ tools/write_build_config.py bakes the email key in at build time
 ## Known limits
 
 - Windows only.
-- The background-program list is a snapshot from the moment of the scan. It shows what will be competing with a game, but it does not measure usage during a real match.
+- The normal background-program list is a snapshot from the moment of the scan. To see usage during a real match, run the in-game check.
+- The in-game check does not measure FPS itself. It reads how hard the CPU and graphics card are working, which is what shows the limit. Games with kernel anti-cheat are fine: it only reads Windows' own counters and never touches the game.
+- The fix buttons cover Windows settings only. They cannot turn on XMP, update a driver or change in-game graphics settings.
 - Startup programs come from the same places Task Manager's Startup tab reads. Services and scheduled tasks are not listed.
 - Upgrade advice names parts but not prices, and cannot see the power supply. Check the wattage before buying a graphics card.
 - Laptop graphics chips vary a lot by power limit, so laptop FPS estimates are looser.

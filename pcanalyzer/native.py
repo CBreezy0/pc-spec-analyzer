@@ -114,6 +114,24 @@ class _D3DKMT_CLOSEADAPTER(ctypes.Structure):
     _fields_ = [("hAdapter", ctypes.c_uint32)]
 
 
+def foreground_pid() -> int | None:
+    """Process id of the program whose window is in front. Reads no window title or content."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        user32 = ctypes.WinDLL("user32")
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value) or None
+    except Exception:
+        return None
+
+
 def gpu_temperatures() -> list[dict]:
     """GPU temperature per adapter, read the way Task Manager does: [{name, temp_c, vendor_id}]."""
     out: list[dict] = []
@@ -559,6 +577,116 @@ def power_overlay() -> str | None:
                 0x3AF9B8D9: "Better performance"}.get(int(g.Data1))
     except Exception:
         return None
+
+
+def _guid_text(g: _GUID) -> str:
+    import uuid
+    return str(uuid.UUID(bytes_le=bytes(g)))
+
+
+def power_overlay_guid() -> str | None:
+    """The power mode the user picked (Settings > System > Power), as a GUID string. All zeros = Balanced."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        powrprof = ctypes.WinDLL("powrprof")
+        for name in ("PowerGetEffectiveOverlayScheme", "PowerGetActualOverlayScheme"):   # same one Settings shows
+            fn = getattr(powrprof, name, None)
+            if fn is None:
+                continue
+            fn.argtypes = [ctypes.POINTER(_GUID)]
+            fn.restype = wintypes.DWORD
+            g = _GUID()
+            if fn(ctypes.byref(g)) == 0:
+                return _guid_text(g)
+    except Exception:
+        return None
+    return None
+
+
+def set_power_overlay(guid: str) -> bool:
+    """Set the Windows power mode. True only if Windows reports the new mode afterwards."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        import uuid
+        g = _GUID.from_buffer_copy(uuid.UUID(guid).bytes_le)
+        powrprof = ctypes.WinDLL("powrprof")
+        fn = powrprof.PowerSetActiveOverlayScheme
+        fn.argtypes = [ctypes.POINTER(_GUID)]
+        fn.restype = wintypes.DWORD
+        if fn(ctypes.byref(g)) != 0:
+            return False
+        now = power_overlay_guid()
+        return now is None or now.lower() == guid.lower()
+    except Exception:
+        return False
+
+
+def _display_api():
+    user32 = ctypes.WinDLL("user32")
+    eds = user32.EnumDisplaySettingsW
+    eds.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(_DEVMODEW)]
+    eds.restype = wintypes.BOOL
+    cds = user32.ChangeDisplaySettingsExW
+    cds.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_DEVMODEW), wintypes.HWND, wintypes.DWORD, ctypes.c_void_p]
+    cds.restype = wintypes.LONG
+    return eds, cds
+
+
+def current_refresh_rate(device: str) -> int | None:
+    """The refresh rate a display is using right now, exactly as Windows stores it (59, 60, 144, ...)."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        eds, _ = _display_api()
+        dm = _DEVMODEW()
+        dm.dmSize = ctypes.sizeof(dm)
+        if not eds(device, 0xFFFFFFFF, ctypes.byref(dm)):
+            return None
+        return int(dm.dmDisplayFrequency) or None
+    except Exception:
+        return None
+
+
+def set_refresh_rate(device: str, hz: int, test_only: bool = False) -> tuple[bool, str]:
+    """Switch one display to ``hz`` at its current resolution. Returns (worked, reason if not).
+
+    Only a mode the display itself lists is used, and Windows is asked to test it first.
+    With ``test_only`` it stops after that test and changes nothing.
+    """
+    if not IS_WINDOWS:
+        return False, "not Windows"
+    try:
+        eds, cds = _display_api()
+        cur = _DEVMODEW()
+        cur.dmSize = ctypes.sizeof(cur)
+        if not eds(device, 0xFFFFFFFF, ctypes.byref(cur)):
+            return False, "display not found"
+        if int(cur.dmDisplayFrequency) == hz and not test_only:
+            return True, ""
+        best = None
+        for j in range(4000):
+            m = _DEVMODEW()
+            m.dmSize = ctypes.sizeof(m)
+            if not eds(device, j, ctypes.byref(m)):
+                break
+            same = (m.dmPelsWidth == cur.dmPelsWidth and m.dmPelsHeight == cur.dmPelsHeight
+                    and m.dmBitsPerPel == cur.dmBitsPerPel and not (m.dmDisplayFlags & 0x2))      # 0x2 = interlaced
+            if same and int(m.dmDisplayFrequency) in (hz, hz - 1) and (best is None or m.dmDisplayFrequency > best):
+                best = int(m.dmDisplayFrequency)
+        if best is None:
+            return False, "the display does not list that mode"
+        cur.dmDisplayFrequency = best
+        cur.dmFields = 0x400000 | 0x80000 | 0x100000 | 0x40000      # frequency, width, height, bits per pixel
+        if cds(device, ctypes.byref(cur), None, 0x2, None) != 0:      # CDS_TEST
+            return False, "Windows rejected the mode"
+        if test_only:
+            return True, ""
+        rc = cds(device, ctypes.byref(cur), None, 0x1, None)          # CDS_UPDATEREGISTRY
+        return (rc == 0, "" if rc == 0 else f"code {rc}")
+    except Exception as exc:
+        return False, type(exc).__name__
 
 
 def enable_ansi() -> bool:

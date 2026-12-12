@@ -60,7 +60,10 @@ jobs:
         shell: pwsh
         run: |
           .\dist\PC-Spec-Analyzer.exe --version
-          .\dist\PC-Spec-Analyzer.exe --yes --no-open --no-email --no-speedtest --quick --out smoke
+          .\dist\PC-Spec-Analyzer.exe --yes --no-open --no-email --no-speedtest --quick --game-check --game-wait 0 --game-seconds 4 --out smoke
+          if ($LASTEXITCODE -ne 0) { throw "The .exe exited with an error" }
+          .\dist\PC-Spec-Analyzer.exe --undo
+          if ($LASTEXITCODE -ne 0) { throw "The undo command exited with an error" }
           if (-not (Test-Path smoke\PC_Report_*.html)) { throw "The .exe did not write a report" }
           if (-not (Test-Path smoke\PC_Summary_*.txt)) { throw "The .exe did not write a summary" }
 
