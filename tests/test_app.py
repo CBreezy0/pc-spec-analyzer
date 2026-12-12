@@ -305,3 +305,27 @@ def test_live_scan_holds_no_personal_identifiers():
     assert not re.search(private_ip, blob), "a private IP address leaked into the scan"
     assert "\\users\\" not in blob and "c:\\\\" not in blob, "a file path leaked into the scan"
     assert system["cpu"]["name"]
+
+
+# ---------------------------------------------------------------- network advice
+
+def _fix_ids(network_bench):
+    system = rig(**MID_RANGE)
+    bench = dict(FAKE_BENCH, network=network_bench)
+    ctx = make_ctx(system, bench)
+    return [f["id"] for f in ctx["analysis"]["quick_fixes"]]
+
+
+def test_blocked_pings_are_not_called_packet_loss():
+    dead = lambda name, kind: benchmarks._ping_stats(name, kind, [None] * 10)
+    blocked = {"ok": False, "online": False, "targets": [dead("Cloudflare DNS (1.1.1.1)", "internet"),
+                                                         dead("Google DNS (8.8.8.8)", "internet")]}
+    assert "loss" not in _fix_ids(blocked)
+    # one server blocked while the other answers cleanly is still not packet loss
+    clean = benchmarks._ping_stats("Cloudflare DNS (1.1.1.1)", "internet", [20.0] * 10)
+    assert "loss" not in _fix_ids({"ok": True, "online": True, "targets": [clean, dead("Google DNS (8.8.8.8)", "internet")]})
+
+
+def test_real_packet_loss_is_flagged():
+    lossy = benchmarks._ping_stats("Cloudflare DNS (1.1.1.1)", "internet", [20.0] * 8 + [None, None])
+    assert "loss" in _fix_ids({"ok": True, "online": True, "targets": [lossy]})

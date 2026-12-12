@@ -301,8 +301,11 @@ def find_quick_fixes(system: dict, bench: dict, prof: Profile, fps: list[dict]) 
     net_hw = system.get("network") or {}
     net = bench.get("network") or {}
     ctype = net_hw.get("type")
-    worst_loss = max([t.get("loss_pct") or 0 for t in net.get("targets") or []] or [0])
-    internet = [t for t in net.get("targets") or [] if t.get("kind") == "internet" and t.get("avg_ms") is not None]
+    # Only servers that answered at least once count. No answer at all means the PC is offline or the
+    # network blocks pings (common on school, work and VPN connections), which is not packet loss.
+    replied = [t for t in net.get("targets") or [] if t.get("avg_ms") is not None]
+    worst_loss = max([t.get("loss_pct") or 0 for t in replied] or [0])
+    internet = [t for t in replied if t.get("kind") == "internet"]
     jitter = max([t.get("jitter_ms") or 0 for t in internet] or [0])
     if ctype == "Wi-Fi":
         wifi = net_hw.get("wifi") or {}
