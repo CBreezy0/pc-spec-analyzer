@@ -164,6 +164,54 @@ def test_power_plan_choices():
     assert not [a for a in _plan(good, power=(HIGH, PLANS))[1] if a["id"].startswith("power")]
 
 
+def test_power_mode_only_counts_on_the_balanced_plan():
+    from pcanalyzer.hardware import power_mode_for
+    custom = "f36f0023-6d2f-4647-afba-7f3d8afcb772"   # a copied Ultimate Performance plan, as gaming tools make
+    assert power_mode_for(custom, "Balanced") is None                     # Windows' "no mode", not a real setting
+    assert power_mode_for(fixes.GUID_HIGH, "Balanced") is None
+    assert power_mode_for(fixes.GUID_BALANCED, "Balanced") == "Balanced"
+    assert power_mode_for(fixes.GUID_BALANCED, "Best performance") == "Best performance"
+    assert power_mode_for(custom, "Best performance") == "Best performance"
+    assert power_mode_for("", "Balanced") == "Balanced"                   # plan unknown: keep what Windows said
+    assert power_mode_for(custom, None) is None
+
+
+def test_no_power_mode_line_or_button_on_a_plan_without_one():
+    system = rig(**MID_RANGE)
+    system["os"].update(power_plan="Ultimate Performance (ExitLag)", power_mode=None)
+    ctx, actions = _plan(system, power=("f36f0023-6d2f-4647-afba-7f3d8afcb772", dict(PLANS)))
+    assert "(mode:" not in build_text(ctx)
+    assert not [a for a in actions if a["id"] == "power_mode"]
+    # a laptop on a custom saver plan with no power mode gets the Settings page, not a button that does nothing
+    laptop = rig(**dict(MID_RANGE, laptop=True))
+    laptop["os"].update(power_plan="My power saver", power_mode=None)
+    _, actions = _plan(laptop, power=("11111111-2222-3333-4444-555555555555", {}))
+    power = [a for a in actions if a["fix_id"] == "power_plan"]
+    assert power and all(a["id"] != "power_mode" for a in power)
+
+
+def test_desktops_are_not_told_about_running_unplugged():
+    slow = dict(FAKE_BENCH, cpu=dict(FAKE_BENCH["cpu"], single_pct=0.7))
+    desktop = next(f for f in make_ctx(rig(**MID_RANGE), slow)["analysis"]["quick_fixes"] if f["id"] == "cpu_slow")
+    laptop = next(f for f in make_ctx(rig(**dict(MID_RANGE, laptop=True)), slow)["analysis"]["quick_fixes"]
+                  if f["id"] == "cpu_slow")
+    assert "unplugged" not in str(desktop) and "unplugged" in str(laptop)
+
+
+def test_exe_file_details_follow_the_app_version():
+    import importlib.util
+    from pathlib import Path
+    import pcanalyzer
+    path = Path(__file__).resolve().parent.parent / "tools" / "write_version_info.py"
+    spec = importlib.util.spec_from_file_location("write_version_info", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    text = mod.version_info()
+    nums = tuple(int(n) for n in pcanalyzer.__version__.split(".")) + (0,)
+    assert f"filevers={nums}" in text and f"'ProductVersion', '{pcanalyzer.__version__}'" in text
+    assert "'OriginalFilename', 'PC-Spec-Analyzer.exe'" in text and pcanalyzer.APP_NAME in text
+
+
 def test_refresh_without_a_device_only_opens_settings():
     system = rig(**dict(MID_RANGE, hz=60, max_hz=165))
     actions = _plan(system)[1]
@@ -548,3 +596,33 @@ def test_launcher_writes_a_static_report_and_changes_nothing(tmp_path, monkeypat
     html = next(tmp_path.glob("PC_Report_*.html")).read_text(encoding="utf-8")
     assert "data-act" not in html and "api/apply" not in html and "127.0.0.1" not in html
     assert next(tmp_path.glob("PC_Summary_*.txt")).stat().st_size > 200
+
+
+def test_a_second_run_the_same_day_keeps_the_first_report(tmp_path):
+    for _ in range(3):
+        assert cli.main(["--yes", "--no-open", "--skip-bench", "--no-fix", "--json", "--out", str(tmp_path)]) == 0
+    reports = {p.name.split("_")[-1] for p in tmp_path.glob("PC_Report_*.html")}
+    day = min(reports, key=len)[:-len(".html")]
+    assert reports == {f"{day}.html", f"{day} (2).html", f"{day} (3).html"}
+    assert len(list(tmp_path.glob("PC_Summary_*.txt"))) == 3 and len(list(tmp_path.glob("PC_Data_*.json"))) == 3
+
+
+def test_report_names_fill_the_first_free_number(tmp_path):
+    (tmp_path / "PC_Report_2026-01-02.html").write_text("x")
+    (tmp_path / "PC_Data_2026-01-02 (2).json").write_text("x")   # a leftover file of any of the three counts
+    html, txt, data = cli.report_paths(tmp_path, "2026-01-02")
+    assert (html.name, txt.name, data.name) == ("PC_Report_2026-01-02 (3).html", "PC_Summary_2026-01-02 (3).txt",
+                                                "PC_Data_2026-01-02 (3).json")
+
+
+@pytest.mark.parametrize("flag,game_question", [([], True), (["--no-game-check"], False)])
+def test_in_game_check_can_be_skipped_on_its_own(monkeypatch, tmp_path, flag, game_question):
+    asked = []
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(fixes, "_store_path", lambda: tmp_path / "applied.json")
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
+    assert cli.main(flag + ["--no-open", "--skip-bench", "--no-fix", "--out", str(tmp_path)]) == 0
+    assert any("Nickname" in q for q in asked)                       # the other prompts still show
+    assert any("in-game check" in q for q in asked) is game_question
+    with pytest.raises(SystemExit):
+        cli._parse(["--game-check", "--no-game-check"])

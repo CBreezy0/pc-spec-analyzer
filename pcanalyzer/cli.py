@@ -25,7 +25,9 @@ def _parse(argv) -> argparse.Namespace:
     p.add_argument("--no-speedtest", action="store_true", help="skip the internet speed test (saves up to about 350 MB of data)")
     p.add_argument("--skip-bench", action="store_true", help="hardware scan and estimates only, no benchmarks")
     p.add_argument("--quick", action="store_true", help="shorter benchmarks (less accurate)")
-    p.add_argument("--game-check", action="store_true", help="after the tests, measure CPU and GPU use while you play a game")
+    game = p.add_mutually_exclusive_group()
+    game.add_argument("--game-check", action="store_true", help="after the tests, measure CPU and GPU use while you play a game")
+    game.add_argument("--no-game-check", action="store_true", help="skip the in-game check without asking")
     p.add_argument("--game-wait", type=int, default=120, metavar="SEC",
                    help="seconds you get to reach a match before measuring starts (default 120)")
     p.add_argument("--game-seconds", type=int, default=60, metavar="SEC", help="how long to measure in the game (default 60)")
@@ -82,6 +84,20 @@ def _output_dir(arg: str | None) -> Path:
         except Exception:
             continue
     return Path(tempfile.gettempdir())
+
+
+def report_paths(out_dir: Path, date: str) -> tuple[Path, Path, Path]:
+    """Report, summary and data file names that do not overwrite an earlier run.
+
+    A second run on the same day gets " (2)" added, a third " (3)", the way Windows names copies.
+    """
+    n = 1
+    while True:
+        tag = date if n == 1 else f"{date} ({n})"
+        paths = (out_dir / f"PC_Report_{tag}.html", out_dir / f"PC_Summary_{tag}.txt", out_dir / f"PC_Data_{tag}.json")
+        if not any(p.exists() for p in paths) or n >= 999:
+            return paths
+        n += 1
 
 
 def _pause(args) -> None:
@@ -200,7 +216,7 @@ def main(argv=None) -> int:
         nickname = clean_nickname(raw)
 
     game_check = args.game_check
-    if not game_check and not args.yes and _interactive():
+    if not game_check and not args.no_game_check and not args.yes and _interactive():
         _say()
         _say(" Optional in-game check: after the tests you start a game and play for about")
         _say(" 3 minutes while this measures what is using your CPU and graphics card.")
@@ -292,14 +308,13 @@ def main(argv=None) -> int:
     live_fixes = bool(actions) and not args.no_open and (bool(args.fix_wait) or (not args.yes and _interactive()))
     html = build_html(ctx, text, fixable=bool(actions))
     out_dir = _output_dir(args.out)
-    html_path = out_dir / f"PC_Report_{ctx['date']}.html"
-    txt_path = out_dir / f"PC_Summary_{ctx['date']}.txt"
+    html_path, txt_path, json_path = report_paths(out_dir, ctx["date"])
     html_path.write_text(html, encoding="utf-8")
     txt_path.write_text(text, encoding="utf-8")
     if args.json:
         raw = {"system": system, "bench": bench, "analysis": analysis, "fps": fps,
                "profile": {"cpu": prof.cpu, "gpu": prof.gpu, "adjustments": prof.adjustments}}
-        (out_dir / f"PC_Data_{ctx['date']}.json").write_text(json.dumps(raw, indent=1, default=str), encoding="utf-8")
+        json_path.write_text(json.dumps(raw, indent=1, default=str), encoding="utf-8")
     progress.done(f"done in {time.perf_counter() - started:.0f} s")
     progress.finish()
 

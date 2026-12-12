@@ -240,8 +240,9 @@ def find_quick_fixes(system: dict, bench: dict, prof: Profile, fps: list[dict]) 
     sp = cpu_b.get("single_pct")
     if sp is not None and sp < 0.82 and not thermal.get("throttling"):
         add("cpu_slow", f"CPU is scoring {sp * 100:.0f}% of what this model should",
-            "Likely causes: a power-saving plan, BIOS power limits, heavy background programs, or a laptop running unplugged. "
-            "Check the items below, then run the scan again.", "Medium")
+            "Likely causes: a power-saving plan, BIOS power limits, heavy background programs"
+            + (", or running unplugged. " if is_laptop else ". ")
+            + "Check the items below, then run the scan again.", "Medium")
     peak, boost = cpu_b.get("peak_ghz_single"), (prof.cpu.get("boost"))
     if peak and boost and peak < boost * 0.85 and (sp is None or sp < 0.9):
         add("no_boost", f"CPU is not reaching its boost clock ({peak:.1f} of {boost:.1f} GHz)",
