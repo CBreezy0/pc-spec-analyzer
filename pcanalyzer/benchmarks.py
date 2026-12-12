@@ -261,13 +261,17 @@ def read_temps() -> dict:
 # CPU benchmark
 # --------------------------------------------------------------------------- #
 
-def _run_workers(n: int, seconds: float, tick=None, sampler: native.ClockSampler | None = None) -> dict:
-    """Run ``n`` benchmark processes in parallel for ``seconds``. Returns rates and clock samples."""
+def _run_workers(n: int, seconds: float, tick=None, sampler: native.ClockSampler | None = None,
+                 cpus: list[int] | None = None) -> dict:
+    """Run ``n`` benchmark processes in parallel for ``seconds``. Returns rates and clock samples.
+
+    ``cpus`` keeps the workers on those logical CPUs (each worker pins itself).
+    """
     import multiprocessing as mp
 
     ctx = mp.get_context("spawn")
     ready, go, out = ctx.Semaphore(0), ctx.Event(), ctx.Queue()
-    procs = [ctx.Process(target=cpubench.worker, args=(ready, go, seconds, out), daemon=True) for _ in range(n)]
+    procs = [ctx.Process(target=cpubench.worker, args=(ready, go, seconds, out, cpus), daemon=True) for _ in range(n)]
     for p in procs:
         p.start()
     started = 0
@@ -324,6 +328,58 @@ def _run_workers(n: int, seconds: float, tick=None, sampler: native.ClockSampler
             "sustain": (second / first) if first > 0 else 1.0}
 
 
+def core_groups(logical: int, physical: int) -> list[list[int]]:
+    """Logical CPUs grouped by physical core, fast cores only.
+
+    Windows numbers the two threads of a core next to each other (0+1, 2+3, ...). On Intel hybrid chips
+    the P-cores (two threads each) come first and the E-cores (one thread each) after them; the E-cores
+    are left out because a single-core score is meant to come from a fast core.
+    """
+    if logical <= 0 or physical <= 0 or logical > 2 * physical or logical < physical:
+        return []
+    if logical == physical:
+        return [[i] for i in range(logical)]
+    return [[2 * i, 2 * i + 1] for i in range(logical - physical)]
+
+
+def quiet_cpus(groups: list[list[int]], load: list[float], busy_pct: float = 20.0) -> list[int] | None:
+    """Logical CPUs of the cores no other program is using, from per-CPU load in percent.
+
+    None when every core is quiet (nothing to avoid) or the numbers do not fit together.
+    """
+    if not groups or len(load) < max(c for g in groups for c in g) + 1:
+        return None
+    use = lambda g: sum(load[c] for c in g)
+    quiet = [g for g in groups if use(g) < busy_pct] or [min(groups, key=use)]
+    if len(quiet) == len(groups) and sum(len(g) for g in groups) == len(load):
+        return None
+    return sorted(c for g in quiet for c in g)
+
+
+def _single_core(seconds: float, tick=None, sampler: native.ClockSampler | None = None) -> dict:
+    """Single-core test in two halves; the better half counts.
+
+    The first half runs wherever Windows puts it. A program that keeps one CPU thread busy (a stuck
+    updater, for example) can share that physical core and cut the score by a third or more, which
+    reads as a slow or broken CPU. So the second half runs only on cores nothing else is using.
+    Background programs can only make a score lower, never higher, so keeping the better half is fair.
+    """
+    import psutil
+
+    half = seconds / 2.0
+    first = _run_workers(1, half, (lambda f: tick(f / 2)) if tick else None, sampler)
+    runs, samples = [first["rate"]], list(first["samples"])
+    try:
+        load = psutil.cpu_percent(interval=0.4, percpu=True)
+        cpus = quiet_cpus(core_groups(psutil.cpu_count(logical=True) or 0, psutil.cpu_count(logical=False) or 0), load)
+        second = _run_workers(1, half, (lambda f: tick(0.5 + f / 2)) if tick else None, sampler, cpus)
+        runs.append(second["rate"])
+        samples += second["samples"]
+    except Exception:
+        pass
+    return {"rate": max(runs), "runs": runs, "samples": samples}
+
+
 def cpu_benchmark(system: dict, db: dict, seconds: float = 5.0, tick_single=None, tick_multi=None,
                   on_stage=None) -> dict:
     """Single-core and multi-core tests. ``on_stage(name)`` is called before 'single' and 'multi'."""
@@ -336,7 +392,7 @@ def cpu_benchmark(system: dict, db: dict, seconds: float = 5.0, tick_single=None
     try:
         if on_stage:
             on_stage("single")
-        st = _run_workers(1, seconds, tick_single, sampler)
+        st = _single_core(seconds, tick_single, sampler)
         if on_stage:
             on_stage("multi", st["rate"])
         mt = _run_workers(threads, seconds, tick_multi, sampler)
@@ -346,6 +402,7 @@ def cpu_benchmark(system: dict, db: dict, seconds: float = 5.0, tick_single=None
     sampler.close()
 
     res["single_raw"], res["multi_raw"] = round(st["rate"], 2), round(mt["rate"], 2)
+    res["single_runs"] = [round(r, 2) for r in st["runs"]]
     res["scaling"] = round(mt["rate"] / st["rate"], 2) if st["rate"] else None
     res["sustain_ratio"] = round(mt["sustain"], 3)
 

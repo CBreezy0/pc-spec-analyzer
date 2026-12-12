@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from pcanalyzer import benchmarks, cli, fixes, gamecheck, hwdb, mailer, startup
+from pcanalyzer import benchmarks, cli, fixes, gamecheck, hwdb, startup
 from pcanalyzer.facts import game_facts
 from pcanalyzer.fixserver import FixServer
 from pcanalyzer.report_html import build_html
@@ -223,6 +223,43 @@ def test_live_startup_scan_keeps_locations_out_of_the_report():
     assert all("refs" not in i and "entry" not in i for i in items)
     assert set(refs) == {i["name"] for i in items}
     assert startup.detect_startup(DB) == items
+
+
+def _fake_startup_registry(monkeypatch, tmp_path):
+    """Steam and Discord in the Run key, the new Microsoft Teams as a Store startup task, all switched on."""
+    pkg, task = "MSTeams_8wekyb3d8bbwe", "TeamsTfwStartupTask"
+    run = {("HKCU", False): {"Steam": r'"C:\Program Files (x86)\Steam\steam.exe" -silent',
+                             "Discord": r'"C:\Users\someone\AppData\Local\Discord\Update.exe" --processStart Discord.exe'}}
+    subkeys = {startup._STORE_APPS: [pkg], f"{startup._STORE_APPS}\\{pkg}": [task]}
+    values = {f"{startup._APPROVED}\\Run": {"Steam": bytes.fromhex("020000000000000000000000")},
+              f"{startup._STORE_APPS}\\{pkg}\\{task}": {"State": 2}}
+    monkeypatch.setattr(startup, "IS_WINDOWS", True)
+    monkeypatch.setattr(startup, "reg_values", lambda root, path, wow64_32=False: run.get((root, wow64_32), {}))
+    monkeypatch.setattr(startup, "reg_subkeys", lambda root, path: subkeys.get(path, []) if root == "HKCU" else [])
+    monkeypatch.setattr(startup, "reg_value", lambda root, path, name, wow64_32=False:
+                        values.get(path, {}).get(name) if root == "HKCU" else None)
+    monkeypatch.setenv("APPDATA", str(tmp_path))          # no Startup folders
+    monkeypatch.setenv("ProgramData", str(tmp_path))
+    return ("HKCU", fixes._STORE_APPS + f"\\{pkg}\\{task}", "State")
+
+
+def test_switching_steam_off_leaves_microsoft_teams_alone(monkeypatch, tmp_path):
+    # "steam" is inside "msteams": the scan used to file the Teams Store task under Steam,
+    # so ticking only Steam switched Teams off as well
+    teams_task = _fake_startup_registry(monkeypatch, tmp_path)
+    items, refs = startup.detect_startup(DB, with_refs=True)
+    assert {i["name"] for i in items} == {"Steam", "Microsoft Teams", "Discord"}
+    assert [r.get("value") for r in refs["Steam"]] == ["Steam"]
+    assert [r.get("store") for r in refs["Microsoft Teams"]] == ["MSTeams_8wekyb3d8bbwe"]
+
+    system = rig(**MID_RANGE)
+    system["startup"] = items
+    action = _by_id(_plan(system, refs)[1])["startup"]
+    keys = {i["name"]: i["key"] for i in action["items"]}
+    reg = FakeRegistry({teams_task: {"type": 4, "data": 2}})
+    res = fixes.apply(action, [keys["Steam"]], reg=reg)
+    assert res["ok"] and bytes.fromhex(reg.values[("HKCU", fixes._APPROVED + "\\Run", "Steam")]["hex"])[0] == 3
+    assert reg.values[teams_task] == {"type": 4, "data": 2}, "Teams must still start with Windows"
 
 
 # ---------------------------------------------------------------- fixes: applying and undoing
@@ -502,21 +539,11 @@ def test_demo_server_never_calls_the_real_fixes(tmp_path):
 
 # ---------------------------------------------------------------- launcher
 
-def test_email_fallback_page_hands_over_to_the_live_report(tmp_path):
-    path = mailer.write_browser_sender("Subject", "body", "Nick", str(tmp_path / "report.html"), key="test-key",
-                                       next_url="http://127.0.0.1:5/tok/")
-    try:
-        page = open(path, encoding="utf-8").read()
-    finally:
-        os.remove(path)
-    assert "http://127.0.0.1:5/tok/" in page and "report.html" not in page
-
-
 def test_launcher_writes_a_static_report_and_changes_nothing(tmp_path, monkeypatch):
     touched = []
     monkeypatch.setattr(fixes, "apply", lambda *a, **k: touched.append(a))
     monkeypatch.setattr(fixes, "_store_path", lambda: tmp_path / "applied.json")
-    code = cli.main(["--yes", "--no-open", "--no-email", "--skip-bench", "--out", str(tmp_path)])
+    code = cli.main(["--yes", "--no-open", "--skip-bench", "--out", str(tmp_path)])
     assert code == 0 and touched == [] and not (tmp_path / "applied.json").exists()
     html = next(tmp_path.glob("PC_Report_*.html")).read_text(encoding="utf-8")
     assert "data-act" not in html and "api/apply" not in html and "127.0.0.1" not in html
