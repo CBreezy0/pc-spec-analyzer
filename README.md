@@ -7,7 +7,7 @@ One small Windows program that checks a gaming PC, runs a 45 second benchmark, a
 - roughly what FPS it gets in 11 popular games
 - what is holding it back, what to fix for free, and what to upgrade
 
-It then opens a report in the browser and (if set up) emails a text summary to the person who shared it.
+It then opens a report in the browser. Nothing is sent anywhere: the report stays on the PC, and it has a **Copy summary** button for pasting the results to whoever asked.
 
 Two extras:
 
@@ -26,11 +26,9 @@ Two extras:
 That's it. Your report opens in the browser when it finishes. Two files are saved next to the program:
 
 - `PC_Report_[date].html` is the full report
-- `PC_Summary_[date].txt` is the short text version (this is the exact text that gets emailed)
+- `PC_Summary_[date].txt` is the short text version, handy for pasting into a chat
 
 Tips for an accurate result: close your games first, and plug in the charger if it is a laptop.
-
-Want to keep it on your PC only? Type `local` at the nickname prompt and nothing is sent.
 
 ### The fix buttons
 
@@ -81,7 +79,6 @@ The program talks to these servers and no others:
 |---|---|
 | `1.1.1.1` and `8.8.8.8` | Ping, jitter and packet loss test |
 | `speed.cloudflare.com` | Download and upload speed test (uses up to about 350 MB of data on a fast connection, skip with `--no-speedtest`) |
-| `api.web3forms.com` | Sends the text summary by email, only if the build has an email key |
 | Your own router | One ping test. Its address is not saved anywhere. |
 
 Like any website you visit, those servers see the IP address the request comes from. The program itself never looks it up, saves it or puts it in a report.
@@ -98,19 +95,9 @@ You only do this once. After that, every push builds a fresh `.exe` for you.
 
 Create a new repository and push this folder to it (branch name `main`). If you forked this, swap the repo name in the download link below for your own.
 
-### 2. Get a Web3Forms key (this is where the summaries get emailed)
-
-1. Go to [web3forms.com](https://web3forms.com) and create an access key with the email address you want the reports sent to.
-2. In your GitHub repository open **Settings > Secrets and variables > Actions > New repository secret**.
-3. Name it `EMAIL_ACCESS_KEY` and paste the key as the value.
-
-The key is never committed. The build writes it into a git-ignored file (`pcanalyzer/_build_config.py`) just before packaging.
-
-### 3. Let GitHub build the .exe
+### 2. Let GitHub build the .exe
 
 Open the **Actions** tab. The "Build PC-Spec-Analyzer.exe" workflow runs on every push to `main`, runs the tests, builds the `.exe`, test-runs it, and updates a release called **Latest build**.
-
-Added or changed the `EMAIL_ACCESS_KEY` secret? The key only gets baked in at build time, so rebuild once: **Actions > Build PC-Spec-Analyzer.exe > Run workflow**.
 
 The link to give your friends:
 
@@ -120,15 +107,7 @@ https://github.com/CBreezy0/pc-spec-analyzer/releases/latest/download/PC-Spec-An
 
 Publishing a normal GitHub Release (for example `v1.1.0`) also attaches the `.exe` to that release.
 
-### Things to know about the email
-
-- Each summary arrives with the subject `PC Spec Report - [nickname] - [date]`.
-- The person running the tool is told up front that a summary gets emailed, and can type `local` to opt out.
-- If the PC is offline or the email service says no, the tool stays quiet about it, saves the report locally and opens it as normal.
-- Web3Forms is built to be called from a web browser. Their docs say calls from other programs can need a paid plan. So the tool tries a direct send first, and if Web3Forms refuses it (HTTP 403) it sends the same summary through a small page in the user's browser, then jumps straight to the report. **Send yourself one real report after setup to confirm it lands in your inbox** (check spam too).
-- The key sits inside the `.exe`, so someone determined could dig it out. All that key can do is send messages to your own inbox, which is why Web3Forms treats it as public. If it ever gets abused, make a new key and update the secret.
-- The report always has a **Copy summary** button, so a friend can paste the results to you by hand if the email does not go through.
-- The summary is sent before your friend sees the fix buttons, so it shows the PC as it was found. It does not tell you which buttons they pressed afterwards.
+To see a friend's results, ask them to press **Copy summary** in the report and paste it to you, or send you the `PC_Summary_[date].txt` file.
 
 ---
 
@@ -147,7 +126,6 @@ Options:
 | Flag | What it does |
 |---|---|
 | `--nickname NAME` | Sets the nickname and skips the prompt |
-| `--no-email` | Never sends anything |
 | `--no-open` | Does not open the browser |
 | `--no-speedtest` | Skips the internet speed test |
 | `--skip-bench` | Hardware and FPS estimates only, no benchmarks |
@@ -163,8 +141,6 @@ Options:
 | `--yes` | No prompts at all |
 | `--calibrate` | Maintainers: measure the benchmark baseline on this PC |
 
-To send email from a source run, set the key for that terminal session first: `$env:EMAIL_ACCESS_KEY = "your-key"`.
-
 Build the `.exe` yourself:
 
 ```powershell
@@ -175,7 +151,7 @@ pyinstaller --onefile --console --name PC-Spec-Analyzer --add-data "data/hardwar
 
 ## How the numbers work
 
-**Benchmark points.** The CPU test runs a fixed mix of integer math, floating point math, compression and hashing for 5 seconds on one core, then 5 seconds on all cores. Scores are scaled so a Ryzen 5 5600X is 1000 points. The tool then compares your score with what your exact CPU model should get: 86% or more of expected passes single-core, 80% or more passes multi-core. Low scores usually mean heat, a power-saving setting or something heavy running in the background.
+**Benchmark points.** The CPU test runs a fixed mix of integer math, floating point math, compression and hashing for 5 seconds on one core, then 5 seconds on all cores. The single-core run is split in two halves and the better one counts: the first runs wherever Windows puts it, the second only on cores no other program is using, so one stuck background process sharing a core cannot make a healthy CPU fail. Scores are scaled so a Ryzen 5 5600X is 1000 points. The tool then compares your score with what your exact CPU model should get: 86% or more of expected passes single-core, 80% or more passes multi-core. Low scores usually mean heat, a power-saving setting or something heavy running in the background.
 
 **Heat.** Windows does not let normal programs read the CPU temperature on most desktops without a driver. The tool reads it where it can (laptops, or when a hardware monitor is running), always reads the GPU temperature, and otherwise judges throttling from what it can measure directly: whether the CPU clock and the score fall during the full-load test.
 
@@ -220,10 +196,8 @@ pcanalyzer/
   estimator.py              FPS model
   analyzer.py               bottleneck, quick fixes, upgrade tiers
   facts.py, report_html.py, report_text.py    the two reports
-  mailer.py                 Web3Forms email
 data/hardware_db.json       CPUs, GPUs, games, platforms, startup programs
 tests/                      unit tests, including low, mid and high-end mock PCs
-tools/write_build_config.py bakes the email key in at build time
 .github/workflows/build.yml builds and publishes the .exe
 ```
 

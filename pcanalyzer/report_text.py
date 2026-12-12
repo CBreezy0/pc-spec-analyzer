@@ -1,4 +1,4 @@
-"""Plain-text summary: saved as PC_Summary_[Date].txt and used as the email body."""
+"""Plain-text summary: saved as PC_Summary_[Date].txt and shown in the report for copying."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def _section(title: str) -> list[str]:
     return ["", title, "-" * len(title)]
 
 
-def build_subject(nickname: str | None, date: str) -> str:
+def build_title(nickname: str | None, date: str) -> str:
     nick = (nickname or "").strip() or "Anonymous"
     return f"PC Spec Report - {nick} - {date}"
 
@@ -27,7 +27,7 @@ def build_subject(nickname: str | None, date: str) -> str:
 def build_text(ctx: dict) -> str:
     system, bench, analysis = ctx["system"], ctx["bench"], ctx["analysis"]
     out: list[str] = []
-    out.append(build_subject(ctx.get("nickname"), ctx["date"]).upper())
+    out.append(build_title(ctx.get("nickname"), ctx["date"]).upper())
     out.append(f"Made with {APP_NAME} {__version__} at {ctx.get('time', '')}".rstrip())
     out.append("=" * WIDTH)
 

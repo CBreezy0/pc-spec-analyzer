@@ -1,7 +1,7 @@
 name: Build PC-Spec-Analyzer.exe
 
 # Every push to main rebuilds the .exe and refreshes the "latest" release.
-# So does a manual run from the Actions tab (use that after adding or changing the email key).
+# So does a manual run from the Actions tab.
 # Publishing a GitHub Release (for example v1.1.0) attaches the .exe to that release.
 # Pull requests only run the tests and a test build; nothing is published.
 
@@ -41,14 +41,6 @@ jobs:
       - name: Run tests
         run: python -m pytest tests -q
 
-      # The Web3Forms key comes from the repository secret and is written to a git-ignored
-      # file, so it is never committed. On forks and pull requests the secret is empty and
-      # the build simply has email turned off.
-      - name: Bake in the email key
-        env:
-          EMAIL_ACCESS_KEY: ${{ secrets.EMAIL_ACCESS_KEY }}
-        run: python tools/write_build_config.py
-
       - name: Build the .exe
         run: >
           pyinstaller --noconfirm --clean --onefile --console
@@ -60,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           .\dist\PC-Spec-Analyzer.exe --version
-          .\dist\PC-Spec-Analyzer.exe --yes --no-open --no-email --no-speedtest --quick --game-check --game-wait 0 --game-seconds 4 --out smoke
+          .\dist\PC-Spec-Analyzer.exe --yes --no-open --no-speedtest --quick --game-check --game-wait 0 --game-seconds 4 --out smoke
           if ($LASTEXITCODE -ne 0) { throw "The .exe exited with an error" }
           .\dist\PC-Spec-Analyzer.exe --undo
           if ($LASTEXITCODE -ne 0) { throw "The undo command exited with an error" }

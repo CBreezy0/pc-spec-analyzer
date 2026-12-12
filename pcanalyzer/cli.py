@@ -1,4 +1,4 @@
-"""Command-line entry point: prompts, runs the scan, writes the reports, sends the summary."""
+"""Command-line entry point: prompts, runs the scan, writes the reports."""
 
 from __future__ import annotations
 
@@ -20,8 +20,7 @@ LINE = "-" * 66
 def _parse(argv) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="PC-Spec-Analyzer", description="Hardware scan, quick benchmarks, FPS estimates "
                                 "and upgrade advice for a Windows gaming PC.")
-    p.add_argument("--nickname", help="name shown on the report and in the email subject (skips the prompt)")
-    p.add_argument("--no-email", action="store_true", help="never send the summary; keep everything on this PC")
+    p.add_argument("--nickname", help="name shown on the report (skips the prompt)")
     p.add_argument("--no-open", action="store_true", help="do not open the report in the browser")
     p.add_argument("--no-speedtest", action="store_true", help="skip the internet speed test (saves up to about 350 MB of data)")
     p.add_argument("--skip-bench", action="store_true", help="hardware scan and estimates only, no benchmarks")
@@ -172,10 +171,6 @@ def main(argv=None) -> int:
     if args.undo:
         return _undo_all()
 
-    from . import mailer
-    key = mailer.get_access_key()
-    will_email = bool(key) and not args.no_email
-
     _say(LINE)
     _say(f" {APP_NAME} {__version__}")
     _say(LINE)
@@ -190,12 +185,7 @@ def main(argv=None) -> int:
     if not args.no_speedtest and not args.skip_bench:
         _say(" Heads up: the internet speed test uses up to about 350 MB of data.")
     _say()
-    if will_email:
-        _say(" When it finishes, a text summary of the results is emailed to the person")
-        _say(" who shared this tool with you. The same text is saved next to this")
-        _say(" program so you can read exactly what was sent.")
-    else:
-        _say(" Nothing is sent anywhere: the report is saved on this PC only.")
+    _say(" Nothing is sent anywhere: the report is saved on this PC only.")
     _say(LINE)
 
     if not args.yes and _interactive():
@@ -204,15 +194,9 @@ def main(argv=None) -> int:
     nickname = clean_nickname(args.nickname)
     if args.nickname is None and not args.yes and _interactive():
         try:
-            if will_email:
-                raw = input(' Nickname for the report (optional). Type "local" to not send anything: ')
-            else:
-                raw = input(" Nickname for the report (optional, press Enter to skip): ")
+            raw = input(" Nickname for the report (optional, press Enter to skip): ")
         except (EOFError, KeyboardInterrupt):
             raw = ""
-        if will_email and raw.strip().lower() in ("local", "skip", "no", "n", "none"):
-            will_email, raw = False, ""
-            _say(" OK. Nothing will be sent.")
         nickname = clean_nickname(raw)
 
     game_check = args.game_check
@@ -232,7 +216,7 @@ def main(argv=None) -> int:
     from .estimator import build_profile, estimate_all
     from .progress import Progress
     from .report_html import build_html
-    from .report_text import build_subject, build_text
+    from .report_text import build_text
 
     stages = [("Reading hardware", 4)] + ([] if args.skip_bench else list(benchmarks.STAGES)) + [("Building the report", 1)]
     progress = Progress(stages, enabled=True, color=color)
@@ -330,23 +314,7 @@ def main(argv=None) -> int:
         except Exception:
             server = None
 
-    # 4. email ----------------------------------------------------------------------
-    sender_page = None
-    mail_note = "Not sent (local only)."
-    if will_email:
-        subject = build_subject(nickname, ctx["date"])
-        result = mailer.send_summary(subject, text, nickname, key=key)
-        if result["sent"]:
-            mail_note = "Summary emailed."
-        elif result["status"] == "blocked" and not args.no_open:
-            sender_page = mailer.write_browser_sender(subject, text, nickname, str(html_path), key=key,
-                                                      next_url=server.url if server else None)
-            mail_note = ("Summary is being sent through your browser." if sender_page
-                         else "Summary could not be sent. The report is saved on this PC.")
-        else:
-            mail_note = "Summary could not be sent (offline or blocked). The report is saved on this PC."
-
-    # 5. show ------------------------------------------------------------------------
+    # 4. show ------------------------------------------------------------------------
     primary = analysis.get("primary") or {}
     _say()
     _say(LINE)
@@ -356,7 +324,6 @@ def main(argv=None) -> int:
     _say(LINE)
     _say(f" Report:  {html_path}")
     _say(f" Summary: {txt_path}")
-    _say(f" Email:   {mail_note}")
     if server:
         ready = sum(1 for a in actions if a["kind"] == "apply")
         _say(f" Fixes:   {ready} one-click fix(es) ready in the report." + (" Demo mode: nothing will change." if args.fix_demo else ""))
@@ -364,10 +331,7 @@ def main(argv=None) -> int:
     if not args.no_open:
         try:
             import webbrowser
-            if sender_page:
-                webbrowser.open(Path(sender_page).resolve().as_uri())
-            else:
-                webbrowser.open(server.url if server else Path(html_path).resolve().as_uri())
+            webbrowser.open(server.url if server else Path(html_path).resolve().as_uri())
         except Exception:
             _say(" Could not open the browser. Open the report file above by hand.")
     if server:
@@ -387,11 +351,4 @@ def main(argv=None) -> int:
             _say(" To undo later, run this program again. It will offer to put everything back.")
     else:
         _pause(args)
-    if sender_page:
-        try:
-            if args.yes or not _interactive():
-                time.sleep(12)   # give the browser time to read the page before it is removed
-            os.remove(sender_page)
-        except OSError:
-            pass
     return 0

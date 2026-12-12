@@ -68,10 +68,17 @@ def _store_name(package_family: str) -> str:
     return re.sub(r"(?<=[a-z]{2})(?=[A-Z])", " ", short).strip() or base
 
 
+def _starts_word(token: str, text: str) -> bool:
+    """``token`` appears at the start of a word in ``text``: "steam" finds "steamwebhelper" but not "msteams"."""
+    return re.search(r"(?<![a-z0-9])" + re.escape(token), text) is not None
+
+
 def classify(name: str, hint: str, known: list[dict]) -> dict:
+    # Match words only where a word starts. A plain substring test filed Microsoft Teams ("msteams") under
+    # Steam, and entries with the same label are merged, so switching Steam off switched Teams off too.
     text = f"{name} {hint}".lower()
     for app in known:
-        if any(tok in text for tok in app.get("match", [])):
+        if any(_starts_word(tok, text) for tok in app.get("match", [])):
             return {"label": app["name"], "impact": app.get("impact", "Low"), "note": app.get("note", ""),
                     "keep": bool(app.get("keep")), "known": True}
     return {"label": None, "impact": "Unknown", "note": "", "keep": False, "known": False}

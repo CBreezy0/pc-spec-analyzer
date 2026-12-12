@@ -1,19 +1,17 @@
-"""Tests for detection helpers, benchmarks maths, reports, the mailer and privacy."""
+"""Tests for detection helpers, benchmarks maths, reports and privacy."""
 
-import io
 import json
 import os
 import re
 import sys
-import urllib.error
 
 import pytest
 
-from pcanalyzer import benchmarks, cli, facts, hardware, hwdb, mailer, netinfo, startup
+from pcanalyzer import benchmarks, cli, facts, hardware, hwdb, netinfo, startup
 from pcanalyzer.analyzer import analyze
 from pcanalyzer.estimator import build_profile, estimate_all
 from pcanalyzer.report_html import build_html
-from pcanalyzer.report_text import build_subject, build_text
+from pcanalyzer.report_text import build_text, build_title
 
 from .rigs import HIGH_END, LOW_END, MID_RANGE, rig
 
@@ -113,12 +111,23 @@ def test_startup_helpers_keep_names_only():
     assert startup.classify("Discord", "Discord", known)["impact"] == "Medium"
     assert startup.classify("SecurityHealth", "SecurityHealthSystray", known)["keep"] is True
     assert startup.classify("SomethingNobodyKnows", "abc", known)["impact"] == "Unknown"
+    assert startup.classify("Microsoft Teams", "MSTeams", known)["label"] == "Microsoft Teams"   # not Steam
+    assert startup.classify("Steam", "steam", known)["label"] == "Steam"
+    assert startup.classify("Steam Client", "steamwebhelper", known)["label"] == "Steam"
 
 
 def test_startup_database_is_well_formed():
     for app in DB["startup_known"]["apps"]:
         assert app["impact"] in ("High", "Medium", "Low")
         assert app["match"] and all(m == m.lower() for m in app["match"])
+
+
+def test_every_startup_match_word_finds_its_own_app():
+    # catches one app's word hiding inside another app's name, like "steam" inside "msteams"
+    known = DB["startup_known"]["apps"]
+    for app in known:
+        for word in app["match"]:
+            assert startup.classify(word, word, known)["label"] == app["name"], word
 
 
 def test_adapter_types_and_wifi_band():
@@ -168,6 +177,46 @@ def test_calibration_is_set():
     assert cal["st_raw_per_index"] > 0 and cal["mt_raw_per_index"] > 0
 
 
+def test_core_groups_pair_twin_threads_and_skip_e_cores():
+    assert benchmarks.core_groups(16, 8) == [[i, i + 1] for i in range(0, 16, 2)]      # 8 cores, 2 threads each
+    assert benchmarks.core_groups(8, 8) == [[i] for i in range(8)]                      # no SMT
+    assert benchmarks.core_groups(20, 12) == [[i, i + 1] for i in range(0, 16, 2)]     # 8 P-cores + 4 E-cores
+    assert benchmarks.core_groups(0, 0) == [] and benchmarks.core_groups(40, 8) == []
+
+
+def test_quiet_cpus_avoid_the_core_another_program_is_using():
+    groups = benchmarks.core_groups(16, 8)
+    load = [3.0] * 16
+    assert benchmarks.quiet_cpus(groups, load) is None                    # nothing to avoid
+    load[5] = 100.0                                                       # a stuck program on CPU 5
+    assert benchmarks.quiet_cpus(groups, load) == [0, 1, 2, 3] + list(range(6, 16))
+    assert benchmarks.quiet_cpus(groups, [90.0] * 15 + [60.0]) == [14, 15]   # all busy: the least busy core
+    assert benchmarks.quiet_cpus(benchmarks.core_groups(20, 12), [1.0] * 20) == list(range(16))   # P-cores only
+    assert benchmarks.quiet_cpus(groups, [1.0] * 4) is None
+
+
+def test_single_core_keeps_the_half_that_ran_on_a_quiet_core(monkeypatch):
+    import psutil
+    calls = []
+
+    def fake_run(n, seconds, tick=None, sampler=None, cpus=None):
+        calls.append(cpus)
+        if tick:
+            tick(1.0)
+        return {"rate": 480.0 if cpus else 300.0, "samples": [(0.5, {"max_core": 110.0, "total": 9.0})]}
+
+    load = [2.0] * 16
+    load[5] = 100.0
+    monkeypatch.setattr(benchmarks, "_run_workers", fake_run)
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval=None, percpu=False: load)
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: 16 if logical else 8)
+    ticks = []
+    res = benchmarks._single_core(5.0, ticks.append)
+    assert calls[0] is None and 4 not in calls[1] and 5 not in calls[1]
+    assert res["rate"] == 480.0 and res["runs"] == [300.0, 480.0] and len(res["samples"]) == 2
+    assert ticks == [0.5, 1.0]
+
+
 # ---------------------------------------------------------------- reports
 
 @pytest.mark.parametrize("spec", [LOW_END, MID_RANGE, HIGH_END])
@@ -211,79 +260,23 @@ def test_bench_cards_cover_all_tests():
     assert all(c["badge"] in ("pass", "warn", "fail", "info") for c in facts.bench_cards(ctx))
 
 
-def test_subject_and_nickname_cleaning():
-    assert build_subject("Mason", "2026-01-02") == "PC Spec Report - Mason - 2026-01-02"
-    assert build_subject("", "2026-01-02") == "PC Spec Report - Anonymous - 2026-01-02"
+def test_title_and_nickname_cleaning():
+    assert build_title("Mason", "2026-01-02") == "PC Spec Report - Mason - 2026-01-02"
+    assert build_title("", "2026-01-02") == "PC Spec Report - Anonymous - 2026-01-02"
     assert cli.clean_nickname("  Big\r\nMike <b>  ") == "Big Mike b"
     assert len(cli.clean_nickname("x" * 200)) == 40
 
 
-# ---------------------------------------------------------------- mailer
-
-class _Resp(io.BytesIO):
-    status = 200
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-
-def test_mailer_without_key_does_nothing(monkeypatch):
-    monkeypatch.setattr(mailer, "get_access_key", lambda: "")
-    monkeypatch.setattr(mailer.urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not touch the network"))
-    assert mailer.send_summary("s", "t")["status"] == "no_key"
-    assert mailer.write_browser_sender("s", "t", "n", "report.html") is None
-
-
-def test_mailer_success_and_payload(monkeypatch):
-    seen = {}
-
-    def fake(req, timeout=0):
-        seen["url"], seen["body"], seen["headers"] = req.full_url, json.loads(req.data), dict(req.header_items())
-        return _Resp(b'{"success": true, "message": "Email sent successfully!"}')
-
-    monkeypatch.setattr(mailer.urllib.request, "urlopen", fake)
-    r = mailer.send_summary("PC Spec Report - A - 2026-01-02", "hello", "A", key="k" * 36)
-    assert r["sent"] and r["status"] == "sent"
-    assert seen["url"] == "https://api.web3forms.com/submit"
-    assert seen["body"]["subject"] == "PC Spec Report - A - 2026-01-02" and seen["body"]["message"] == "hello"
-    assert set(seen["body"]) == {"access_key", "subject", "from_name", "name", "message"}
-
-
-@pytest.mark.parametrize("exc,status", [
-    (urllib.error.URLError("offline"), "offline"), (TimeoutError(), "offline"), (OSError("net down"), "offline"),
-    (urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(b'{"message":"This method is not allowed"}')), "blocked"),
-    (urllib.error.HTTPError("u", 400, "Bad", {}, io.BytesIO(b'{"message":"Invalid key"}')), "rejected"),
-    (urllib.error.HTTPError("u", 500, "Oops", {}, io.BytesIO(b"<html>")), "rejected"),
-    (ValueError("anything"), "error"),
-])
-def test_mailer_never_raises(monkeypatch, exc, status):
-    def boom(*a, **k):
-        raise exc
-
-    monkeypatch.setattr(mailer.urllib.request, "urlopen", boom)
-    r = mailer.send_summary("s", "t", key="k" * 36)
-    assert r["sent"] is False and r["status"] == status
-
-
-def test_browser_sender_page(tmp_path):
-    report = tmp_path / "PC_Report_2026-01-02.html"
-    report.write_text("x", encoding="utf-8")
-    path = mailer.write_browser_sender("Subject </script>", "body </script> text", "Nick", str(report), key="k" * 36)
-    try:
-        page = open(path, encoding="utf-8").read()
-        assert "api.web3forms.com/submit" in page and report.resolve().as_uri() in page
-        assert page.count("</script>") == 1, "summary text must not be able to close the script tag"
-    finally:
-        os.remove(path)
-
-
-def test_key_is_not_in_the_repository():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ignore = open(os.path.join(root, ".gitignore"), encoding="utf-8").read()
-    assert "pcanalyzer/_build_config.py" in ignore
+def test_results_never_leave_the_pc():
+    # the email feature was removed: no part of the app may post the results to a mail or form service
+    pkg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pcanalyzer")
+    for name in os.listdir(pkg):
+        if name.endswith(".py"):
+            code = open(os.path.join(pkg, name), encoding="utf-8").read().lower()
+            for word in ("web3forms", "smtplib", "access_key", "mailto:"):
+                assert word not in code, f"{name} mentions {word}"
+    with pytest.raises(SystemExit):
+        cli._parse(["--no-email"])
 
 
 # ---------------------------------------------------------------- privacy (live, Windows only)

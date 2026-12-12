@@ -11,6 +11,7 @@ to the same index scale as the CPU table in data/hardware_db.json.
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 import zlib
 
@@ -57,9 +58,31 @@ def run_for(seconds: float, slice_seconds: float = 0.5) -> tuple[int, float, int
             return n, now - t0, first_half, slices
 
 
-def worker(ready, go, seconds: float, out) -> None:
+def pin_to(cpus) -> None:
+    """Keep this process on the given logical CPUs. Best effort: a refusal just leaves it unpinned."""
+    try:
+        if hasattr(os, "sched_setaffinity"):
+            os.sched_setaffinity(0, set(cpus))
+            return
+        import ctypes
+        mask = 0
+        for c in cpus:
+            if 0 <= c < 64:
+                mask |= 1 << c
+        if mask:
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            k32.SetProcessAffinityMask(k32.GetCurrentProcess(), mask)
+    except Exception:
+        pass
+
+
+def worker(ready, go, seconds: float, out, cpus=None) -> None:
     """Entry point for a benchmark process: warm up, wait for the shared start signal, run."""
     try:
+        if cpus:
+            pin_to(cpus)
         for _ in range(8):
             work_unit()
         ready.release()
