@@ -586,6 +586,17 @@ _POWER_PLANS = {"381b4222-f694-41f0-9685-ff5bb260df2e": "Balanced",
                 "e9a42b02-d5df-448d-aa00-03f14749eb61": "Ultimate Performance"}
 
 
+def power_mode_for(plan_guid: str, overlay: str | None) -> str | None:
+    """The Windows power mode, or None when it does not apply.
+
+    The power mode slider only works on the Balanced plan. On any other plan Windows reports
+    an empty mode, which reads the same as "Balanced" but means "not in use".
+    """
+    if overlay == "Balanced" and plan_guid and plan_guid != "381b4222-f694-41f0-9685-ff5bb260df2e":
+        return None
+    return overlay
+
+
 def detect_os() -> dict:
     row = (cim("Win32_OperatingSystem", ["Caption", "Version", "BuildNumber", "OSArchitecture"]) or [{}])[0]
     cv = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
@@ -619,7 +630,7 @@ def detect_os() -> dict:
         "build": f"{build}.{ubr}" if (build and ubr is not None) else build,
         "arch": clean_str(row.get("OSArchitecture")) or platform.machine(),
         "power_plan": plan or "Unknown",
-        "power_mode": native.power_overlay(),
+        "power_mode": power_mode_for(plan_guid, native.power_overlay()),
         "game_mode": None if game_mode is None else bool(game_mode),
         "gpu_scheduling": None if hags is None else (to_int(hags) == 2),
         "background_recording": recording,

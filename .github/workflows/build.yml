@@ -42,11 +42,9 @@ jobs:
         run: python -m pytest tests -q
 
       - name: Build the .exe
-        run: >
-          pyinstaller --noconfirm --clean --onefile --console
-          --name PC-Spec-Analyzer
-          --add-data "data/hardware_db.json;data"
-          main.py
+        run: |
+          python tools/write_version_info.py version_info.txt
+          pyinstaller --noconfirm --clean --onefile --console --name PC-Spec-Analyzer --version-file version_info.txt --add-data "data/hardware_db.json;data" main.py
 
       - name: Smoke test the .exe
         shell: pwsh

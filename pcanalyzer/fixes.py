@@ -175,13 +175,15 @@ def plan(system: dict, analysis: dict, startup_refs: dict | None = None, admin: 
             target = next((g for g in (GUID_ULTIMATE, GUID_HIGH) if g in plans and g != active), None)
         elif active == GUID_SAVER and GUID_BALANCED in plans:
             target = GUID_BALANCED
+        # The power mode slider only works on the Balanced plan, so it is never offered on another plan.
+        slider = active == GUID_BALANCED if active else os_info.get("power_mode") is not None
         if target:
             actions.append({"id": "power_plan", "fix_id": fix_id, "kind": "apply",
                             "button": f"Switch to {PLAN_NAMES[target]}",
                             "changes": f"Changes the Windows power plan from {plans.get(active, 'the current plan')} to "
                                        f"{PLAN_NAMES[target]}. Uses a little more power when the PC is idle.",
                             "data": {"guid": target}})
-        elif not sysinfo.get("on_battery") and os_info.get("power_mode") != "Best performance":
+        elif not sysinfo.get("on_battery") and slider and os_info.get("power_mode") != "Best performance":
             actions.append({"id": "power_mode", "fix_id": fix_id, "kind": "apply", "button": "Set power mode to Best performance",
                             "changes": "Sets the Windows power mode (Settings > System > Power) to Best performance.",
                             "data": {}})

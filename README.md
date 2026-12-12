@@ -28,6 +28,8 @@ That's it. Your report opens in the browser when it finishes. Two files are save
 - `PC_Report_[date].html` is the full report
 - `PC_Summary_[date].txt` is the short text version, handy for pasting into a chat
 
+Run it again the same day and the earlier files are kept: the new ones get ` (2)`, ` (3)` and so on added to the name.
+
 Tips for an accurate result: close your games first, and plug in the charger if it is a laptop.
 
 ### The fix buttons
@@ -131,6 +133,7 @@ Options:
 | `--skip-bench` | Hardware and FPS estimates only, no benchmarks |
 | `--quick` | Shorter, less accurate benchmarks |
 | `--game-check` | Runs the in-game check without asking |
+| `--no-game-check` | Skips the in-game check without asking (the other prompts still show) |
 | `--game-wait SEC` | Seconds you get to reach a match before measuring starts (default 120) |
 | `--game-seconds SEC` | How long to measure in the game (default 60) |
 | `--no-fix` | No fix buttons in the report |
@@ -144,8 +147,11 @@ Options:
 Build the `.exe` yourself:
 
 ```powershell
-pyinstaller --onefile --console --name PC-Spec-Analyzer --add-data "data/hardware_db.json;data" main.py
+python tools/write_version_info.py version_info.txt
+pyinstaller --onefile --console --name PC-Spec-Analyzer --version-file version_info.txt --add-data "data/hardware_db.json;data" main.py
 ```
+
+The first line writes the name, version and description Windows shows under the file's **Properties > Details**.
 
 ---
 
@@ -198,6 +204,7 @@ pcanalyzer/
   facts.py, report_html.py, report_text.py    the two reports
 data/hardware_db.json       CPUs, GPUs, games, platforms, startup programs
 tests/                      unit tests, including low, mid and high-end mock PCs
+tools/write_version_info.py the .exe's Windows file details (name, version)
 .github/workflows/build.yml builds and publishes the .exe
 ```
 
